@@ -8,7 +8,7 @@
 use crate::admission::{admit, AdmissionContext, Decision, Reservation};
 use crate::py::{key, Key};
 use crate::value::{canonical, parse, Dict, Value};
-use crate::{unsupported, AdmissionError, R, API_VERSION};
+use crate::{unsupported, AdmissionError, API_VERSION, R};
 use std::collections::HashSet;
 
 const FIELDS: [&str; 10] = [
@@ -29,23 +29,33 @@ fn malformed(message: impl Into<String>) -> AdmissionError {
 }
 
 fn required(top: &Dict, name: &str) -> R<Value> {
-    top.get(name).cloned().ok_or_else(|| malformed(format!("{name} is required")))
+    top.get(name)
+        .cloned()
+        .ok_or_else(|| malformed(format!("{name} is required")))
 }
 
 /// One `budget_reserved` entry: exactly `budget_id`, `asset` and `amount`.
 fn reservation(entry: &Value) -> R<Reservation> {
     let shape = "budget_reserved entries are objects with budget_id, asset and amount";
-    let Value::Dict(fields) = entry else { return Err(malformed(shape)) };
+    let Value::Dict(fields) = entry else {
+        return Err(malformed(shape));
+    };
     let names: HashSet<&str> = fields.0.iter().map(|(name, _)| name.as_str()).collect();
     if names != HashSet::from(["budget_id", "asset", "amount"]) {
         return Err(malformed(shape));
     }
     let field = |name: &str| fields.get(name).cloned().ok_or_else(|| malformed(shape));
-    Ok(Reservation { budget_id: field("budget_id")?, asset: field("asset")?, amount: field("amount")? })
+    Ok(Reservation {
+        budget_id: field("budget_id")?,
+        asset: field("asset")?,
+        amount: field("amount")?,
+    })
 }
 
 pub fn decode(line: &str) -> R<AdmissionContext> {
-    let Value::Dict(top) = parse(line)? else { return Err(malformed("a request is a JSON object")) };
+    let Value::Dict(top) = parse(line)? else {
+        return Err(malformed("a request is a JSON object"));
+    };
     match top.get("apiVersion") {
         Some(Value::Str(version)) if version == API_VERSION => {}
         Some(other) => {
@@ -54,10 +64,20 @@ pub fn decode(line: &str) -> R<AdmissionContext> {
                 canonical(other)
             )))
         }
-        None => return Err(AdmissionError::VersionMismatch(format!("apiVersion {API_VERSION} is required"))),
+        None => {
+            return Err(AdmissionError::VersionMismatch(format!(
+                "apiVersion {API_VERSION} is required"
+            )))
+        }
     }
-    if let Some((name, _)) = top.0.iter().find(|(name, _)| !FIELDS.contains(&name.as_str())) {
-        return Err(AdmissionError::UnknownField(format!("unknown field {name}")));
+    if let Some((name, _)) = top
+        .0
+        .iter()
+        .find(|(name, _)| !FIELDS.contains(&name.as_str()))
+    {
+        return Err(AdmissionError::UnknownField(format!(
+            "unknown field {name}"
+        )));
     }
     if !matches!(top.get("kind"), Some(Value::Str(kind)) if kind == "AdmissionRequest") {
         return Err(malformed("kind must be AdmissionRequest"));
@@ -69,7 +89,9 @@ pub fn decode(line: &str) -> R<AdmissionContext> {
     let installed_actions = match required(&top, "installed_actions")? {
         Value::List(items) => items
             .iter()
-            .map(|value| key(value).map_err(|_| malformed("installed_actions holds an unhashable value")))
+            .map(|value| {
+                key(value).map_err(|_| malformed("installed_actions holds an unhashable value"))
+            })
             .collect::<R<HashSet<Key>>>()?,
         _ => return Err(malformed("installed_actions must be an array")),
     };

@@ -28,7 +28,10 @@ pub fn type_name(v: &Value) -> &'static str {
 }
 
 pub fn no_attribute(v: &Value, name: &str) -> AdmissionError {
-    raises("AttributeError", format!("'{}' object has no attribute '{name}'", type_name(v)))
+    raises(
+        "AttributeError",
+        format!("'{}' object has no attribute '{name}'", type_name(v)),
+    )
 }
 
 pub fn unhashable(v: &Value) -> AdmissionError {
@@ -38,8 +41,13 @@ pub fn unhashable(v: &Value) -> AdmissionError {
 /// `container["key"]` with a str key.
 pub fn item<'a>(container: &'a Value, key: &str) -> R<&'a Value> {
     match container {
-        Value::Dict(d) => d.get(key).ok_or_else(|| raises("KeyError", format!("'{key}'"))),
-        other => Err(raises("TypeError", format!("'{}' object is not subscriptable by str", type_name(other)))),
+        Value::Dict(d) => d
+            .get(key)
+            .ok_or_else(|| raises("KeyError", format!("'{key}'"))),
+        other => Err(raises(
+            "TypeError",
+            format!("'{}' object is not subscriptable by str", type_name(other)),
+        )),
     }
 }
 
@@ -63,10 +71,16 @@ pub fn getitem<'a>(container: &'a Value, key: &Value) -> R<&'a Value> {
                 Err(raises("IndexError", "list index out of range"))
             }
         }
-        (Value::Str(_), Value::Int(_) | Value::Bool(_)) => Err(unsupported("indexing a str by an integer")),
+        (Value::Str(_), Value::Int(_) | Value::Bool(_)) => {
+            Err(unsupported("indexing a str by an integer"))
+        }
         (other, _) => Err(raises(
             "TypeError",
-            format!("'{}' object cannot be indexed by '{}'", type_name(other), type_name(key)),
+            format!(
+                "'{}' object cannot be indexed by '{}'",
+                type_name(other),
+                type_name(key)
+            ),
         )),
     }
 }
@@ -104,7 +118,9 @@ pub fn dict_get_or_none<'a>(value: &'a Value, component: &str) -> &'a Value {
 
 /// `values.at_path`
 pub fn at_path<'a>(value: &'a Value, path: &Value) -> R<&'a Value> {
-    let Value::Str(path) = path else { return Err(no_attribute(path, "split")) };
+    let Value::Str(path) = path else {
+        return Err(no_attribute(path, "split"));
+    };
     let mut found = value;
     for part in path.split('.') {
         found = dict_get_or_none(found, part);
@@ -116,7 +132,10 @@ pub fn at_path<'a>(value: &'a Value, path: &Value) -> R<&'a Value> {
 pub fn slice_from(value: &Value, n: usize) -> R<String> {
     match value {
         Value::Str(s) => Ok(s.chars().skip(n).collect()),
-        other => Err(raises("TypeError", format!("cannot slice and split '{}'", type_name(other)))),
+        other => Err(raises(
+            "TypeError",
+            format!("cannot slice and split '{}'", type_name(other)),
+        )),
     }
 }
 
@@ -202,9 +221,14 @@ pub fn eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::None, Value::None) => true,
         (Value::Str(x), Value::Str(y)) => x == y,
-        (Value::List(x), Value::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| eq_bool(p, q)),
+        (Value::List(x), Value::List(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| eq_bool(p, q))
+        }
         (Value::Dict(x), Value::Dict(y)) => {
-            x.0.len() == y.0.len() && x.0.iter().all(|(k, p)| y.get(k).is_some_and(|q| eq_bool(p, q)))
+            x.0.len() == y.0.len()
+                && x.0
+                    .iter()
+                    .all(|(k, p)| y.get(k).is_some_and(|q| eq_bool(p, q)))
         }
         _ => match (num(a), num(b)) {
             (Some(p), Some(q)) => num_cmp(p, q) == Some(Ordering::Equal),
@@ -236,7 +260,8 @@ pub enum Op {
 pub fn compare(a: &Value, op: Op, b: &Value) -> R<bool> {
     let ord = match (a, b) {
         (Value::Str(x), Value::Str(y)) => Some(x.as_str().cmp(y.as_str())),
-        (Value::List(x), Value::List(y)) => match x.iter().zip(y).position(|(p, q)| !eq_bool(p, q)) {
+        (Value::List(x), Value::List(y)) => match x.iter().zip(y).position(|(p, q)| !eq_bool(p, q))
+        {
             Some(i) => return compare(&x[i], op, &y[i]),
             None => Some(x.len().cmp(&y.len())),
         },
@@ -245,7 +270,11 @@ pub fn compare(a: &Value, op: Op, b: &Value) -> R<bool> {
             _ => {
                 return Err(raises(
                     "TypeError",
-                    format!("comparison not supported between '{}' and '{}'", type_name(a), type_name(b)),
+                    format!(
+                        "comparison not supported between '{}' and '{}'",
+                        type_name(a),
+                        type_name(b)
+                    ),
                 ))
             }
         },
@@ -288,7 +317,10 @@ pub fn iterate(v: &Value) -> R<Vec<Value>> {
         Value::List(items) => Ok(items.clone()),
         Value::Dict(d) => Ok(d.0.iter().map(|(k, _)| Value::Str(k.clone())).collect()),
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string())).collect()),
-        other => Err(raises("TypeError", format!("'{}' object is not iterable", type_name(other)))),
+        other => Err(raises(
+            "TypeError",
+            format!("'{}' object is not iterable", type_name(other)),
+        )),
     }
 }
 
@@ -310,10 +342,16 @@ pub fn contains(container: &Value, probe: &Value) -> R<bool> {
             Value::Str(t) => Ok(s.contains(t.as_str())),
             other => Err(raises(
                 "TypeError",
-                format!("'in <string>' requires string as left operand, not {}", type_name(other)),
+                format!(
+                    "'in <string>' requires string as left operand, not {}",
+                    type_name(other)
+                ),
             )),
         },
-        other => Err(raises("TypeError", format!("argument of type '{}' is not iterable", type_name(other)))),
+        other => Err(raises(
+            "TypeError",
+            format!("argument of type '{}' is not iterable", type_name(other)),
+        )),
     }
 }
 
@@ -323,7 +361,10 @@ pub fn concat(prefix: &str, v: &Value) -> R<String> {
         Value::Str(s) => Ok(format!("{prefix}{s}")),
         other => Err(raises(
             "TypeError",
-            format!("can only concatenate str (not \"{}\") to str", type_name(other)),
+            format!(
+                "can only concatenate str (not \"{}\") to str",
+                type_name(other)
+            ),
         )),
     }
 }
@@ -334,15 +375,25 @@ pub fn as_seconds(v: &Value) -> R<f64> {
     match v {
         Value::Int(i) => {
             let a = i.unsigned_abs();
-            let text = format!("{}{}.{:06}", if *i < 0 { "-" } else { "" }, a / 1_000_000, a % 1_000_000);
+            let text = format!(
+                "{}{}.{:06}",
+                if *i < 0 { "-" } else { "" },
+                a / 1_000_000,
+                a % 1_000_000
+            );
             Ok(text.parse::<f64>().unwrap_or(f64::NAN))
         }
         Value::Float(f) => Ok(*f),
         Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
-        Value::Str(_) => Err(unsupported("as_seconds of a str (Python float() string parsing)")),
+        Value::Str(_) => Err(unsupported(
+            "as_seconds of a str (Python float() string parsing)",
+        )),
         other => Err(raises(
             "TypeError",
-            format!("float() argument must be a string or a real number, not '{}'", type_name(other)),
+            format!(
+                "float() argument must be a string or a real number, not '{}'",
+                type_name(other)
+            ),
         )),
     }
 }
@@ -354,7 +405,10 @@ pub fn add_float(acc: f64, v: &Value) -> R<f64> {
         Some(Num::F(f)) => Ok(acc + f),
         None => Err(raises(
             "TypeError",
-            format!("unsupported operand type(s) for +: 'float' and '{}'", type_name(v)),
+            format!(
+                "unsupported operand type(s) for +: 'float' and '{}'",
+                type_name(v)
+            ),
         )),
     }
 }
@@ -384,10 +438,14 @@ pub fn py_sum(values: &[Value]) -> R<Value> {
     let mut rest = values.iter();
     let start: f64;
     loop {
-        let Some(v) = rest.next() else { return Ok(Value::Int(acc)) };
+        let Some(v) = rest.next() else {
+            return Ok(Value::Int(acc));
+        };
         match num(v) {
             Some(Num::I(i)) => {
-                acc = acc.checked_add(i).ok_or_else(|| unsupported("sum() beyond the signed 64-bit range"))?;
+                acc = acc
+                    .checked_add(i)
+                    .ok_or_else(|| unsupported("sum() beyond the signed 64-bit range"))?;
             }
             Some(Num::F(f)) => {
                 start = acc as f64 + f;
@@ -396,7 +454,10 @@ pub fn py_sum(values: &[Value]) -> R<Value> {
             None => {
                 return Err(raises(
                     "TypeError",
-                    format!("unsupported operand type(s) for +: 'int' and '{}'", type_name(v)),
+                    format!(
+                        "unsupported operand type(s) for +: 'int' and '{}'",
+                        type_name(v)
+                    ),
                 ))
             }
         }
@@ -413,7 +474,9 @@ pub fn py_sum(values: &[Value]) -> R<Value> {
     let mut c = 0.0f64;
     for v in &tail {
         let Value::Float(x) = v else {
-            return Err(unsupported("sum() with ints after floats (interpreter dependent)"));
+            return Err(unsupported(
+                "sum() with ints after floats (interpreter dependent)",
+            ));
         };
         let t = f + x;
         if f.abs() >= x.abs() {
@@ -429,7 +492,9 @@ pub fn py_sum(values: &[Value]) -> R<Value> {
     if f.to_bits() == naive.to_bits() || (f.is_nan() && naive.is_nan()) {
         Ok(Value::Float(naive))
     } else {
-        Err(unsupported("sum() of floats where Python 3.11 and 3.12+ differ"))
+        Err(unsupported(
+            "sum() of floats where Python 3.11 and 3.12+ differ",
+        ))
     }
 }
 

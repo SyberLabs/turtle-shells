@@ -34,9 +34,17 @@ fn dict_constructor(rates: &Value) -> R<()> {
         Value::List(items) => items,
         Value::Str(s) if s.is_empty() => return Ok(()),
         Value::Str(_) => {
-            return Err(raises("ValueError", "dictionary update sequence element #0 has length 1; 2 is required"))
+            return Err(raises(
+                "ValueError",
+                "dictionary update sequence element #0 has length 1; 2 is required",
+            ))
         }
-        other => return Err(raises("TypeError", format!("'{}' object is not iterable", type_name(other)))),
+        other => {
+            return Err(raises(
+                "TypeError",
+                format!("'{}' object is not iterable", type_name(other)),
+            ))
+        }
     };
     for element in elements {
         let pair = match element {
@@ -50,12 +58,18 @@ fn dict_constructor(rates: &Value) -> R<()> {
             other => {
                 return Err(raises(
                     "TypeError",
-                    format!("cannot convert dictionary update sequence element '{}' to a sequence", type_name(other)),
+                    format!(
+                        "cannot convert dictionary update sequence element '{}' to a sequence",
+                        type_name(other)
+                    ),
                 ))
             }
         };
         if !pair {
-            return Err(raises("ValueError", "dictionary update sequence element needs length 2"));
+            return Err(raises(
+                "ValueError",
+                "dictionary update sequence element needs length 2",
+            ));
         }
     }
     Ok(())
@@ -91,7 +105,9 @@ pub fn settings(contract: &Value) -> R<Option<Settings<'_>>> {
     let strict = get_or(budget, "strict", &FALSE)?;
     // "evaluation"
     let checks = item(evaluation, "checks")?;
-    let Value::Dict(checks) = checks else { return Err(no_attribute(checks, "items")) };
+    let Value::Dict(checks) = checks else {
+        return Err(no_attribute(checks, "items"));
+    };
     for (_, check) in &checks.0 {
         iterate(item(check, "argv")?)?;
     }
@@ -126,9 +142,18 @@ pub fn registered<'a>(history: &'a [Value], candidate_id: &Value) -> R<Option<&'
 pub fn latest_evaluation<'a>(history: &'a [Value], candidate: &Value) -> R<Option<&'a Value>> {
     for event in history.iter().rev() {
         if eq_str(item(event, "kind")?, "candidate_evaluated")
-            && eq(item(item(event, "body")?, "candidate")?, item(candidate, "id")?)
-            && eq(item(item(event, "body")?, "commit")?, item(candidate, "commit")?)
-            && eq(item(item(event, "body")?, "tree")?, item(candidate, "tree")?)
+            && eq(
+                item(item(event, "body")?, "candidate")?,
+                item(candidate, "id")?,
+            )
+            && eq(
+                item(item(event, "body")?, "commit")?,
+                item(candidate, "commit")?,
+            )
+            && eq(
+                item(item(event, "body")?, "tree")?,
+                item(candidate, "tree")?,
+            )
         {
             return Ok(Some(event));
         }
@@ -136,8 +161,14 @@ pub fn latest_evaluation<'a>(history: &'a [Value], candidate: &Value) -> R<Optio
     Ok(None)
 }
 
-pub fn evaluation_denial(config: &Settings, evaluation: Option<&Value>, now: &Value) -> R<Option<String>> {
-    let Some(evaluation) = evaluation else { return Ok(Some("candidate_not_evaluated".into())) };
+pub fn evaluation_denial(
+    config: &Settings,
+    evaluation: Option<&Value>,
+    now: &Value,
+) -> R<Option<String>> {
+    let Some(evaluation) = evaluation else {
+        return Ok(Some("candidate_not_evaluated".into()));
+    };
     let mut states: HashMap<Key, Value> = HashMap::new();
     for check in iterate(item(item(evaluation, "body")?, "checks")?)? {
         let name = item(&check, "name")?;
@@ -147,7 +178,9 @@ pub fn evaluation_denial(config: &Settings, evaluation: Option<&Value>, now: &Va
     for name in &config.required {
         match states.get(&key(name)?) {
             None => return Ok(Some(concat("candidate_check_missing:", name)?)),
-            Some(state) if !eq_str(state, "passed") => return Ok(Some(concat("candidate_check_failed:", name)?)),
+            Some(state) if !eq_str(state, "passed") => {
+                return Ok(Some(concat("candidate_check_failed:", name)?))
+            }
             Some(_) => {}
         }
     }
@@ -191,7 +224,10 @@ pub fn spend_total(history: &[Value]) -> R<SpendTotal> {
         unknown_models.extend(fresh);
     }
     let _ = (seconds, host_observed);
-    Ok(SpendTotal { dollars: dollars(&priced_calls)?, unknown_models })
+    Ok(SpendTotal {
+        dollars: dollars(&priced_calls)?,
+        unknown_models,
+    })
 }
 
 fn budget_proposal<'a>(
@@ -199,7 +235,9 @@ fn budget_proposal<'a>(
     history: &'a [Value],
     proposal: &'a Value,
 ) -> R<Option<(Settings<'a>, &'a Value)>> {
-    let Some(config) = settings(contract)? else { return Ok(None) };
+    let Some(config) = settings(contract)? else {
+        return Ok(None);
+    };
     if !config.priced || ne(item(proposal, "action")?, config.promotion_action) {
         return Ok(None);
     }
@@ -213,8 +251,14 @@ fn budget_proposal<'a>(
     Ok(candidate.map(|c| (config, c)))
 }
 
-pub fn search_budget_denial(contract: &Value, history: &[Value], proposal: &Value) -> R<Option<String>> {
-    let Some((config, candidate)) = budget_proposal(contract, history, proposal)? else { return Ok(None) };
+pub fn search_budget_denial(
+    contract: &Value,
+    history: &[Value],
+    proposal: &Value,
+) -> R<Option<String>> {
+    let Some((config, candidate)) = budget_proposal(contract, history, proposal)? else {
+        return Ok(None);
+    };
     let spend = get_or(candidate, "spend", &NONE)?;
     if matches!(spend, Value::None) {
         return Ok(Some(concat("spend_unrecorded:", item(candidate, "id")?)?));
@@ -231,10 +275,18 @@ pub fn search_budget_denial(contract: &Value, history: &[Value], proposal: &Valu
     Ok(None)
 }
 
-pub fn promotion_budget_denial(contract: &Value, history: &[Value], proposal: &Value) -> R<Option<String>> {
-    let Some((config, _candidate)) = budget_proposal(contract, history, proposal)? else { return Ok(None) };
+pub fn promotion_budget_denial(
+    contract: &Value,
+    history: &[Value],
+    proposal: &Value,
+) -> R<Option<String>> {
+    let Some((config, _candidate)) = budget_proposal(contract, history, proposal)? else {
+        return Ok(None);
+    };
     let total = spend_total(history)?;
-    if !matches!(config.max_dollars, Value::None) && compare(&total.dollars, Op::Gt, config.max_dollars)? {
+    if !matches!(config.max_dollars, Value::None)
+        && compare(&total.dollars, Op::Gt, config.max_dollars)?
+    {
         return Ok(Some("over_budget:dollars".into()));
     }
     if truthy(config.strict) && !total.unknown_models.is_empty() {
@@ -243,8 +295,15 @@ pub fn promotion_budget_denial(contract: &Value, history: &[Value], proposal: &V
     Ok(None)
 }
 
-pub fn promotion_denial(contract: &Value, history: &[Value], proposal: &Value, now: &Value) -> R<Option<String>> {
-    let Some(config) = settings(contract)? else { return Ok(None) };
+pub fn promotion_denial(
+    contract: &Value,
+    history: &[Value],
+    proposal: &Value,
+    now: &Value,
+) -> R<Option<String>> {
+    let Some(config) = settings(contract)? else {
+        return Ok(None);
+    };
     if ne(item(proposal, "action")?, config.promotion_action) {
         return Ok(None);
     }
@@ -271,21 +330,29 @@ pub fn promotion_denial(contract: &Value, history: &[Value], proposal: &Value, n
         return Ok(Some("candidate_promotion_role".into()));
     }
     let args = item(proposal, "args")?;
-    let expected: HashSet<Key> = ["candidate", "commit", "base"].iter().map(|k| Key::Str(k.to_string())).collect();
+    let expected: HashSet<Key> = ["candidate", "commit", "base"]
+        .iter()
+        .map(|k| Key::Str(k.to_string()))
+        .collect();
     if key_set(args)? != expected {
         return Ok(Some("candidate_args_invalid".into()));
     }
-    let Value::Dict(fields) = args else { return Err(no_attribute(args, "values")) };
+    let Value::Dict(fields) = args else {
+        return Err(no_attribute(args, "values"));
+    };
     if fields.0.iter().any(|(_, v)| !matches!(v, Value::Str(_))) {
         return Ok(Some("candidate_args_invalid".into()));
     }
     let Some(candidate) = registered(history, item(args, "candidate")?)? else {
         return Ok(Some("candidate_unknown".into()));
     };
-    if ne(item(candidate, "commit")?, item(args, "commit")?) || ne(item(candidate, "base")?, item(args, "base")?) {
+    if ne(item(candidate, "commit")?, item(args, "commit")?)
+        || ne(item(candidate, "base")?, item(args, "base")?)
+    {
         return Ok(Some("candidate_mismatch".into()));
     }
-    if truthy(item(candidate, "scope_violations")?) || truthy(item(candidate, "limit_violations")?) {
+    if truthy(item(candidate, "scope_violations")?) || truthy(item(candidate, "limit_violations")?)
+    {
         return Ok(Some("candidate_out_of_scope".into()));
     }
     evaluation_denial(&config, latest_evaluation(history, candidate)?, now)

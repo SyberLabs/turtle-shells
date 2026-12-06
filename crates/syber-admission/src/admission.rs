@@ -76,8 +76,16 @@ impl AdmissionContext {
     /// `configs = self.action_configs or {}`; `configs.get(self.action)` hashes the action,
     /// so an unhashable action raises even on an empty dict.
     pub fn action_config(&self) -> R<&Value> {
-        let configs = if truthy(&self.action_configs) { &self.action_configs } else { &EMPTY_DICT };
-        let found = if is_dict(configs) { get_dyn_or(configs, self.action()?, &NONE)? } else { &NONE };
+        let configs = if truthy(&self.action_configs) {
+            &self.action_configs
+        } else {
+            &EMPTY_DICT
+        };
+        let found = if is_dict(configs) {
+            get_dyn_or(configs, self.action()?, &NONE)?
+        } else {
+            &NONE
+        };
         Ok(if is_dict(found) { found } else { &EMPTY_DICT })
     }
 }
@@ -88,7 +96,11 @@ static INT_0: Value = Value::Int(0);
 static INT_86400: Value = Value::Int(86_400);
 
 fn deny(reason: impl Into<String>, rule: &str) -> R<Option<Decision>> {
-    Ok(Some(Decision { status: Status::Denied, reason: reason.into(), rule: rule.into() }))
+    Ok(Some(Decision {
+        status: Status::Denied,
+        reason: reason.into(),
+        rule: rule.into(),
+    }))
 }
 
 /// `event["kind"] == kind`
@@ -169,7 +181,9 @@ fn actor_role(ctx: &AdmissionContext) -> R<Option<Decision>> {
 fn resolution_current(ctx: &AdmissionContext) -> R<Option<Decision>> {
     const RULE: &str = "resolution.current";
     let resolutions = get_or(&ctx.contract, "resolutions", &EMPTY_DICT)?;
-    let Value::Dict(resolutions) = resolutions else { return Err(no_attribute(resolutions, "items")) };
+    let Value::Dict(resolutions) = resolutions else {
+        return Err(no_attribute(resolutions, "items"));
+    };
     for (name, resolution) in &resolutions.0 {
         let action = ctx.action()?;
         if !contains(item(resolution, "blocks_actions")?, action)? {
@@ -178,7 +192,9 @@ fn resolution_current(ctx: &AdmissionContext) -> R<Option<Decision>> {
         let name_value = Value::Str(name.clone());
         let mut task = None;
         for event in &ctx.history {
-            if kind_is(event, "resolution_requested")? && eq(item(item(event, "body")?, "key")?, &name_value) {
+            if kind_is(event, "resolution_requested")?
+                && eq(item(item(event, "body")?, "key")?, &name_value)
+            {
                 task = Some(event);
                 break;
             }
@@ -187,13 +203,18 @@ fn resolution_current(ctx: &AdmissionContext) -> R<Option<Decision>> {
         let mut closed = None;
         for event in &ctx.history {
             if kind_is(event, "resolution_completed")?
-                && eq(item(item(event, "body")?, "task_id")?, item(item(task, "body")?, "id")?)
+                && eq(
+                    item(item(event, "body")?, "task_id")?,
+                    item(item(task, "body")?, "id")?,
+                )
             {
                 closed = Some(event);
                 break;
             }
         }
-        let Some(closed) = closed else { return deny(format!("resolution_open:{name}"), RULE) };
+        let Some(closed) = closed else {
+            return deny(format!("resolution_open:{name}"), RULE);
+        };
         let result_spec = item(resolution, "result")?;
         let latest = latest_observation(&ctx.history, item(result_spec, "key")?)?;
         let changed = match latest {
@@ -235,8 +256,15 @@ fn finished_proposal_ids(history: &[Value]) -> R<HashSet<Key>> {
     for event in history {
         let kind = get_or(event, "kind", &NONE)?;
         let raw_body = get_or(event, "body", &NONE)?;
-        let body = if truthy(raw_body) { raw_body } else { &EMPTY_DICT };
-        if eq_str(kind, "effect_succeeded") || eq_str(kind, "effect_rejected") || verified_reconciliation(event)? {
+        let body = if truthy(raw_body) {
+            raw_body
+        } else {
+            &EMPTY_DICT
+        };
+        if eq_str(kind, "effect_succeeded")
+            || eq_str(kind, "effect_rejected")
+            || verified_reconciliation(event)?
+        {
             let proposal_id = get_or(body, "proposal_id", &NONE)?;
             if !matches!(proposal_id, Value::None) {
                 finished.insert(key(proposal_id)?);
@@ -278,7 +306,9 @@ fn effect_unresolved(ctx: &AdmissionContext) -> R<Option<Decision>> {
             continue;
         }
         let effect = item(event, "body")?;
-        if eq(get_or(effect, "action", &NONE)?, action) && !settled.contains(&key(get_or(effect, "proposal_id", &NONE)?)?) {
+        if eq(get_or(effect, "action", &NONE)?, action)
+            && !settled.contains(&key(get_or(effect, "proposal_id", &NONE)?)?)
+        {
             return deny(concat("effect_unresolved:", action)?, RULE);
         }
     }
@@ -334,11 +364,17 @@ fn facts_required(ctx: &AdmissionContext) -> R<Option<Decision>> {
         if ne(item(body, "source")?, item(&requirement, "source")?) {
             return deny(concat("untrusted_fact_source:", wanted)?, RULE);
         }
-        if truthy(get_or(&requirement, "verified", &NONE)?) && !truthy(get_or(body, "verified", &NONE)?) {
+        if truthy(get_or(&requirement, "verified", &NONE)?)
+            && !truthy(get_or(body, "verified", &NONE)?)
+        {
             return deny(concat("source_verification_required:", wanted)?, RULE);
         }
         let age = as_seconds(&ctx.now)? - as_seconds(item(fact, "at")?)?;
-        if compare(&Value::Float(age), Op::Gt, get_or(&requirement, "max_age_seconds", &INT_86400)?)? {
+        if compare(
+            &Value::Float(age),
+            Op::Gt,
+            get_or(&requirement, "max_age_seconds", &INT_86400)?,
+        )? {
             return deny(concat("stale_fact:", wanted)?, RULE);
         }
     }
@@ -379,7 +415,9 @@ fn bindings_inputs(ctx: &AdmissionContext) -> R<Option<Decision>> {
         }
     }
     let bindings = get_or(&ctx.contract, "input_bindings", &EMPTY_DICT)?;
-    let Value::Dict(bindings) = bindings else { return Err(no_attribute(bindings, "items")) };
+    let Value::Dict(bindings) = bindings else {
+        return Err(no_attribute(bindings, "items"));
+    };
     for (input_key, binding) in &bindings.0 {
         let rest = slice_from(binding, 5)?;
         let mut parts = rest.split('.');
@@ -395,7 +433,10 @@ fn bindings_inputs(ctx: &AdmissionContext) -> R<Option<Decision>> {
         let failed = match (created, fact) {
             (Some(created), Some(_)) if !matches!(value, Value::None) => ne(
                 value,
-                getitem(item(item(created, "body")?, "inputs")?, &Value::Str(input_key.clone()))?,
+                getitem(
+                    item(item(created, "body")?, "inputs")?,
+                    &Value::Str(input_key.clone()),
+                )?,
             ),
             _ => true,
         };
@@ -409,14 +450,21 @@ fn bindings_inputs(ctx: &AdmissionContext) -> R<Option<Decision>> {
 fn bindings_arguments(ctx: &AdmissionContext) -> R<Option<Decision>> {
     const RULE: &str = "bindings.arguments";
     let arguments = get_or(ctx.local_action()?, "arguments", &EMPTY_DICT)?;
-    let Value::Dict(arguments) = arguments else { return Err(no_attribute(arguments, "items")) };
+    let Value::Dict(arguments) = arguments else {
+        return Err(no_attribute(arguments, "items"));
+    };
     for (param, binding) in &arguments.0 {
-        let Value::Str(text) = binding else { return Err(no_attribute(binding, "startswith")) };
+        let Value::Str(text) = binding else {
+            return Err(no_attribute(binding, "startswith"));
+        };
         if let Some(name) = text.strip_prefix("version:") {
             let fact = latest_observation(&ctx.history, &Value::Str(name.to_string()))?;
             let failed = match fact {
                 None => true,
-                Some(fact) => ne(get_or(ctx.args()?, param, &NONE)?, item(item(fact, "body")?, "version")?),
+                Some(fact) => ne(
+                    get_or(ctx.args()?, param, &NONE)?,
+                    item(item(fact, "body")?, "version")?,
+                ),
             };
             if failed {
                 return deny(format!("argument_provenance:{param}"), RULE);
@@ -454,7 +502,9 @@ fn candidate_promotable(ctx: &AdmissionContext) -> R<Option<Decision>> {
 
 fn critic_no_high_finding(ctx: &AdmissionContext) -> R<Option<Decision>> {
     const RULE: &str = "critic.no_high_finding";
-    let Some(config) = evolution::settings(&ctx.contract)? else { return Ok(None) };
+    let Some(config) = evolution::settings(&ctx.contract)? else {
+        return Ok(None);
+    };
     if ne(ctx.action()?, config.promotion_action) {
         return Ok(None);
     }
@@ -462,7 +512,8 @@ fn critic_no_high_finding(ctx: &AdmissionContext) -> R<Option<Decision>> {
     if names.is_empty() {
         return Ok(None);
     }
-    let candidate = evolution::registered(&ctx.history, item(ctx.args()?, "candidate")?)?.unwrap_or(&NONE);
+    let candidate =
+        evolution::registered(&ctx.history, item(ctx.args()?, "candidate")?)?.unwrap_or(&NONE);
     let evaluation = evolution::latest_evaluation(&ctx.history, candidate)?.unwrap_or(&NONE);
     let mut results: HashMap<Key, Value> = HashMap::new();
     for check in iterate(item(item(evaluation, "body")?, "checks")?)? {
@@ -474,8 +525,15 @@ fn critic_no_high_finding(ctx: &AdmissionContext) -> R<Option<Decision>> {
         let check = results
             .get(&Key::Str(name.clone()))
             .ok_or_else(|| raises("KeyError", format!("'{name}'")))?;
-        let found = critic::observation(&ctx.history, candidate_id, name, item(check, "output_digest")?)?;
-        let Some(found) = found else { return deny(format!("critic_observation_missing:{name}"), RULE) };
+        let found = critic::observation(
+            &ctx.history,
+            candidate_id,
+            name,
+            item(check, "output_digest")?,
+        )?;
+        let Some(found) = found else {
+            return deny(format!("critic_observation_missing:{name}"), RULE);
+        };
         let high = get_or(item(found, "counts")?, "high", &NONE)?;
         if !matches!(high, Value::Int(h) if *h <= 0) {
             return deny(format!("high_finding:{name}:{}", str_of(high)?), RULE);
@@ -500,9 +558,16 @@ fn budget_promotion(ctx: &AdmissionContext) -> R<Option<Decision>> {
 
 /// `approval_roles`: `list(dict.fromkeys(role for role in roles if role))`.
 pub fn approval_roles(contract: &Value, policy: &Value, action: &Value) -> R<Vec<Value>> {
-    let from_policy = get(get_dyn_or(item(policy, "actions")?, action, &EMPTY_DICT)?, "approval_role")?.unwrap_or(&NONE);
-    let from_contract =
-        get(get_dyn_or(item(contract, "actions")?, action, &EMPTY_DICT)?, "approval_role")?.unwrap_or(&NONE);
+    let from_policy = get(
+        get_dyn_or(item(policy, "actions")?, action, &EMPTY_DICT)?,
+        "approval_role",
+    )?
+    .unwrap_or(&NONE);
+    let from_contract = get(
+        get_dyn_or(item(contract, "actions")?, action, &EMPTY_DICT)?,
+        "approval_role",
+    )?
+    .unwrap_or(&NONE);
     let mut roles = Vec::new();
     let mut seen = HashSet::new();
     for role in [from_policy, from_contract] {
@@ -526,13 +591,19 @@ fn approval_required(ctx: &AdmissionContext) -> R<Option<Decision>> {
             if !kind_is(event, "approved")? {
                 continue;
             }
-            if !eq(get_or(item(event, "body")?, "proposal_id", &NONE)?, item(&ctx.proposal, "id")?) {
+            if !eq(
+                get_or(item(event, "body")?, "proposal_id", &NONE)?,
+                item(&ctx.proposal, "id")?,
+            ) {
                 continue;
             }
             if !eq(item(item(event, "body")?, "role")?, role) {
                 continue;
             }
-            if eq(get_or(item(event, "body")?, "args_hash", &NONE)?, &args_digest) {
+            if eq(
+                get_or(item(event, "body")?, "args_hash", &NONE)?,
+                &args_digest,
+            ) {
                 approved = true;
                 break;
             }
@@ -549,7 +620,11 @@ fn approval_required(ctx: &AdmissionContext) -> R<Option<Decision>> {
 }
 
 fn admission_passed(_ctx: &AdmissionContext) -> R<Option<Decision>> {
-    Ok(Some(Decision { status: Status::Allowed, reason: "all_checks_passed".into(), rule: "admission.passed".into() }))
+    Ok(Some(Decision {
+        status: Status::Allowed,
+        reason: "all_checks_passed".into(),
+        rule: "admission.passed".into(),
+    }))
 }
 
 /// A1's registry, in order.
@@ -585,5 +660,8 @@ pub fn admit(ctx: &AdmissionContext) -> R<Decision> {
             return Ok(decision);
         }
     }
-    Err(raises("RuntimeError", "admission registry returned no decision"))
+    Err(raises(
+        "RuntimeError",
+        "admission registry returned no decision",
+    ))
 }

@@ -21,9 +21,12 @@ fn main() {
             line.pop();
         }
         let response = match std::str::from_utf8(&line) {
-            Ok(text) => std::panic::catch_unwind(|| handle_line(text))
-                .unwrap_or_else(|_| encode_error(&AdmissionError::Internal("kernel panicked".into()))),
-            Err(_) => encode_error(&AdmissionError::Malformed("request line is not UTF-8".into())),
+            Ok(text) => std::panic::catch_unwind(|| handle_line(text)).unwrap_or_else(|_| {
+                encode_error(&AdmissionError::Internal("kernel panicked".into()))
+            }),
+            Err(_) => encode_error(&AdmissionError::Malformed(
+                "request line is not UTF-8".into(),
+            )),
         };
         let written = output
             .write_all(response.as_bytes())

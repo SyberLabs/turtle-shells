@@ -42,7 +42,11 @@ fn malformed(msg: &str) -> AdmissionError {
 }
 
 pub fn parse(text: &str) -> R<Value> {
-    let mut p = Parser { s: text.as_bytes(), i: 0, depth: 0 };
+    let mut p = Parser {
+        s: text.as_bytes(),
+        i: 0,
+        depth: 0,
+    };
     p.ws();
     let value = p.value()?;
     p.ws();
@@ -141,9 +145,12 @@ impl Parser<'_> {
                 self.digits();
             }
         }
-        let text = std::str::from_utf8(&self.s[start..self.i]).map_err(|_| malformed("bad number"))?;
+        let text =
+            std::str::from_utf8(&self.s[start..self.i]).map_err(|_| malformed("bad number"))?;
         if float {
-            text.parse::<f64>().map(Value::Float).map_err(|_| malformed("bad number"))
+            text.parse::<f64>()
+                .map(Value::Float)
+                .map_err(|_| malformed("bad number"))
         } else {
             text.parse::<i64>()
                 .map(Value::Int)
@@ -152,7 +159,10 @@ impl Parser<'_> {
     }
 
     fn hex4(&self, at: usize) -> R<u32> {
-        let bytes = self.s.get(at..at + 4).ok_or_else(|| malformed("invalid \\u escape"))?;
+        let bytes = self
+            .s
+            .get(at..at + 4)
+            .ok_or_else(|| malformed("invalid \\u escape"))?;
         if !bytes.iter().all(u8::is_ascii_hexdigit) {
             return Err(malformed("invalid \\u escape"));
         }
@@ -171,7 +181,10 @@ impl Parser<'_> {
                 }
                 self.i += 1;
             }
-            out.push_str(std::str::from_utf8(&self.s[start..self.i]).map_err(|_| malformed("invalid UTF-8"))?);
+            out.push_str(
+                std::str::from_utf8(&self.s[start..self.i])
+                    .map_err(|_| malformed("invalid UTF-8"))?,
+            );
             match self.peek() {
                 None => return Err(malformed("unterminated string")),
                 Some(b'"') => {
@@ -204,7 +217,9 @@ impl Parser<'_> {
                                 char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
                                     .ok_or_else(|| malformed("invalid surrogate pair"))?
                             } else {
-                                char::from_u32(hi).ok_or_else(|| unsupported("a string with an unpaired surrogate"))?
+                                char::from_u32(hi).ok_or_else(|| {
+                                    unsupported("a string with an unpaired surrogate")
+                                })?
                             }
                         }
                         _ => return Err(malformed("invalid escape")),
@@ -302,7 +317,10 @@ pub fn canonical(value: &Value) -> String {
 /// `canonical.digest`: SHA-256 hex of the canonical form.
 pub fn digest(value: &Value) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(canonical(value).as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(canonical(value).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn write_canonical(value: &Value, out: &mut String) {
@@ -441,11 +459,10 @@ pub fn repr(value: &Value) -> R<String> {
             format!("[{}]", parts.join(", "))
         }
         Value::Dict(d) => {
-            let parts = d
-                .0
-                .iter()
-                .map(|(k, v)| Ok(format!("{}: {}", str_repr(k)?, repr(v)?)))
-                .collect::<R<Vec<_>>>()?;
+            let parts =
+                d.0.iter()
+                    .map(|(k, v)| Ok(format!("{}: {}", str_repr(k)?, repr(v)?)))
+                    .collect::<R<Vec<_>>>()?;
             format!("{{{}}}", parts.join(", "))
         }
     })
@@ -454,9 +471,15 @@ pub fn repr(value: &Value) -> R<String> {
 /// `repr(str)` for ASCII text. Non-ASCII needs Python's Unicode database (isprintable).
 fn str_repr(s: &str) -> R<String> {
     if !s.is_ascii() {
-        return Err(unsupported("repr of a non-ASCII str (Python's isprintable table)"));
+        return Err(unsupported(
+            "repr of a non-ASCII str (Python's isprintable table)",
+        ));
     }
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::new();
     out.push(quote);
     for c in s.chars() {
@@ -469,7 +492,9 @@ fn str_repr(s: &str) -> R<String> {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
             c => out.push(c),
         }
     }

@@ -56,7 +56,11 @@ fn expect(req: &J, status: &str, reason: &str, rule: &str) {
     assert_eq!(out["apiVersion"], API_VERSION, "{out}");
     assert_eq!(out["kind"], "AdmissionDecision", "{out}");
     assert_eq!(
-        (out["status"].as_str(), out["reason"].as_str(), out["rule"].as_str()),
+        (
+            out["status"].as_str(),
+            out["reason"].as_str(),
+            out["rule"].as_str()
+        ),
         (Some(status), Some(reason), Some(rule)),
         "{out}"
     );
@@ -153,11 +157,26 @@ fn site_resolution() -> J {
 fn resolution_current() {
     let mut req = base();
     req["contract"]["resolutions"] = site_resolution();
-    push(&mut req, json!({"kind": "resolution_requested", "body": {"id": "t1", "key": "site", "record_key": "REQ"}}));
+    push(
+        &mut req,
+        json!({"kind": "resolution_requested", "body": {"id": "t1", "key": "site", "record_key": "REQ"}}),
+    );
     denied(&req, "resolution_open:site", "resolution.current");
-    push(&mut req, json!({"kind": "resolution_completed", "body": {"task_id": "t1", "choice": "DC"}}));
+    push(
+        &mut req,
+        json!({"kind": "resolution_completed", "body": {"task_id": "t1", "choice": "DC"}}),
+    );
     denied(&req, "resolution_changed:site", "resolution.current");
-    push(&mut req, observed("request", "requisitions", json!({"site_id": "DC", "id": "REQ"}), true, 1_000_000.0));
+    push(
+        &mut req,
+        observed(
+            "request",
+            "requisitions",
+            json!({"site_id": "DC", "id": "REQ"}),
+            true,
+            1_000_000.0,
+        ),
+    );
     passes(&req);
 }
 
@@ -184,23 +203,41 @@ fn resolution_inner_order() {
 #[test]
 fn effect_not_completed() {
     let mut req = base();
-    push(&mut req, json!({"kind": "effect_succeeded", "body": {"action": "review"}}));
+    push(
+        &mut req,
+        json!({"kind": "effect_succeeded", "body": {"action": "review"}}),
+    );
     denied(&req, "action_already_completed", "effect.not_completed");
     let mut req = base();
-    push(&mut req, json!({"kind": "reconciled", "body": {"action": "review", "success": true, "proof": {"verified": true, "external_id": "x", "response_digest": "d"}}}));
+    push(
+        &mut req,
+        json!({"kind": "reconciled", "body": {"action": "review", "success": true, "proof": {"verified": true, "external_id": "x", "response_digest": "d"}}}),
+    );
     denied(&req, "action_already_completed", "effect.not_completed");
 }
 
 #[test]
 fn effect_unresolved() {
     let mut req = base();
-    push(&mut req, json!({"kind": "effect_unknown", "body": {"action": "review", "proposal_id": "old"}}));
+    push(
+        &mut req,
+        json!({"kind": "effect_unknown", "body": {"action": "review", "proposal_id": "old"}}),
+    );
     denied(&req, "effect_unresolved:review", "effect.unresolved");
     let mut req = base();
-    push(&mut req, json!({"kind": "proposed", "body": {"id": "old", "action": "review"}}));
-    push(&mut req, json!({"kind": "effect_started", "body": {"action": "review", "proposal_id": "old"}}));
+    push(
+        &mut req,
+        json!({"kind": "proposed", "body": {"id": "old", "action": "review"}}),
+    );
+    push(
+        &mut req,
+        json!({"kind": "effect_started", "body": {"action": "review", "proposal_id": "old"}}),
+    );
     denied(&req, "effect_unresolved:review", "effect.unresolved");
-    push(&mut req, json!({"kind": "effect_rejected", "body": {"action": "review", "proposal_id": "old"}}));
+    push(
+        &mut req,
+        json!({"kind": "effect_rejected", "body": {"action": "review", "proposal_id": "old"}}),
+    );
     passes(&req);
 }
 
@@ -236,34 +273,51 @@ fn effect_prior() {
     let mut req = base();
     req["contract"]["actions"]["review"]["requires_effect"] = json!("other");
     denied(&req, "required_prior_effect_missing", "effect.prior");
-    push(&mut req, json!({"kind": "effect_succeeded", "body": {"action": "other"}}));
+    push(
+        &mut req,
+        json!({"kind": "effect_succeeded", "body": {"action": "other"}}),
+    );
     passes(&req);
 }
 
 #[test]
 fn facts_required() {
     let mut req = base();
-    req["contract"]["actions"]["review"]["required_facts"] = json!([{"key": "part", "source": "inventory"}]);
+    req["contract"]["actions"]["review"]["required_facts"] =
+        json!([{"key": "part", "source": "inventory"}]);
     denied(&req, "missing_fact:part", "facts.required");
-    push(&mut req, observed("part", "user", json!("P"), true, 1_000_000.0));
+    push(
+        &mut req,
+        observed("part", "user", json!("P"), true, 1_000_000.0),
+    );
     denied(&req, "untrusted_fact_source:part", "facts.required");
 
     let mut req = base();
-    req["contract"]["actions"]["review"]["required_facts"] = json!([{"key": "part", "source": "inventory", "verified": true}]);
-    push(&mut req, observed("part", "inventory", json!("P"), false, 1_000_000.0));
+    req["contract"]["actions"]["review"]["required_facts"] =
+        json!([{"key": "part", "source": "inventory", "verified": true}]);
+    push(
+        &mut req,
+        observed("part", "inventory", json!("P"), false, 1_000_000.0),
+    );
     denied(&req, "source_verification_required:part", "facts.required");
 
     let mut req = base();
     req["contract"]["actions"]["review"]["required_facts"] =
         json!([{"key": "part", "source": "inventory", "verified": true, "max_age_seconds": 10}]);
-    push(&mut req, observed("part", "inventory", json!("P"), true, 0.0));
+    push(
+        &mut req,
+        observed("part", "inventory", json!("P"), true, 0.0),
+    );
     denied(&req, "stale_fact:part", "facts.required");
 
     // Integer `at` is microseconds: 999_995 s is 5 s old.
     let mut req = base();
     req["contract"]["actions"]["review"]["required_facts"] =
         json!([{"key": "part", "source": "inventory", "max_age_seconds": 10}]);
-    push(&mut req, json!({"kind": "observed", "at": 999_995_000_000i64, "body": {"key": "part", "source": "inventory", "value": "P"}}));
+    push(
+        &mut req,
+        json!({"kind": "observed", "at": 999_995_000_000i64, "body": {"key": "part", "source": "inventory", "value": "P"}}),
+    );
     passes(&req);
 }
 
@@ -303,9 +357,19 @@ fn economic_reserve() {
     denied(&req, "economic_adapter_required", "economic.reserve");
 
     passes(&economic(json!(null)));
-    passes(&economic(json!([{"budget_id": "ops", "asset": "USD", "amount": 900}])));
-    denied(&economic(json!([{"budget_id": "ops", "asset": "USD", "amount": 950}])), "economic_budget_exceeded", "economic.reserve");
-    denied(&economic(json!([{"budget_id": "ops", "asset": "USD", "amount": true}])), "economic_policy_invalid", "economic.reserve");
+    passes(&economic(
+        json!([{"budget_id": "ops", "asset": "USD", "amount": 900}]),
+    ));
+    denied(
+        &economic(json!([{"budget_id": "ops", "asset": "USD", "amount": 950}])),
+        "economic_budget_exceeded",
+        "economic.reserve",
+    );
+    denied(
+        &economic(json!([{"budget_id": "ops", "asset": "USD", "amount": true}])),
+        "economic_policy_invalid",
+        "economic.reserve",
+    );
 
     let mut req = economic(json!(null));
     req["proposal"]["args"]["amount_units"] = json!("600");
@@ -328,10 +392,19 @@ fn economic_reserve() {
 fn bindings_inputs() {
     let mut req = base();
     req["contract"]["input_bindings"] = json!({"part": "fact:part"});
-    push(&mut req, json!({"kind": "case_created", "body": {"inputs": {"part": "P-104"}}}));
-    push(&mut req, observed("part", "inventory", json!("P-999"), true, 1_000_000.0));
+    push(
+        &mut req,
+        json!({"kind": "case_created", "body": {"inputs": {"part": "P-104"}}}),
+    );
+    push(
+        &mut req,
+        observed("part", "inventory", json!("P-999"), true, 1_000_000.0),
+    );
     denied(&req, "input_provenance:part", "bindings.inputs");
-    push(&mut req, observed("part", "inventory", json!("P-104"), true, 1_000_000.0));
+    push(
+        &mut req,
+        observed("part", "inventory", json!("P-104"), true, 1_000_000.0),
+    );
     passes(&req);
 }
 
@@ -340,7 +413,10 @@ fn bindings_arguments() {
     let mut req = base();
     req["contract"]["actions"]["review"]["arguments"] = json!({"part": "fact:part"});
     req["proposal"]["args"] = json!({"part": "P-999"});
-    push(&mut req, observed("part", "inventory", json!("P-104"), true, 1_000_000.0));
+    push(
+        &mut req,
+        observed("part", "inventory", json!("P-104"), true, 1_000_000.0),
+    );
     denied(&req, "argument_provenance:part", "bindings.arguments");
     req["proposal"]["args"] = json!({"part": "P-104"});
     passes(&req);
@@ -430,32 +506,76 @@ fn candidate_promotable() {
     req["proposal"]["args"] = json!({"candidate": "c1"});
     cases.push(("candidate_args_invalid", req));
     cases.push(("candidate_unknown", promote(evo.clone(), vec![])));
-    cases.push(("candidate_mismatch", promote(evo.clone(), vec![candidate(json!({"commit": hex('f')}))])));
-    cases.push(("candidate_out_of_scope", promote(evo.clone(), vec![candidate(json!({"scope_violations": ["setup.py"]}))])));
-    cases.push(("candidate_not_evaluated", promote(evo.clone(), vec![candidate(json!({}))])));
+    cases.push((
+        "candidate_mismatch",
+        promote(evo.clone(), vec![candidate(json!({"commit": hex('f')}))]),
+    ));
+    cases.push((
+        "candidate_out_of_scope",
+        promote(
+            evo.clone(),
+            vec![candidate(json!({"scope_violations": ["setup.py"]}))],
+        ),
+    ));
+    cases.push((
+        "candidate_not_evaluated",
+        promote(evo.clone(), vec![candidate(json!({}))]),
+    ));
     cases.push((
         "candidate_check_missing:lint",
-        promote(evo.clone(), vec![candidate(json!({})), evaluation(1_000_000.0, &[("tests", "passed")])]),
+        promote(
+            evo.clone(),
+            vec![
+                candidate(json!({})),
+                evaluation(1_000_000.0, &[("tests", "passed")]),
+            ],
+        ),
     ));
     cases.push((
         "candidate_check_failed:tests",
-        promote(evo.clone(), vec![candidate(json!({})), evaluation(1_000_000.0, &[("tests", "failed"), ("lint", "passed")])]),
+        promote(
+            evo.clone(),
+            vec![
+                candidate(json!({})),
+                evaluation(1_000_000.0, &[("tests", "failed"), ("lint", "passed")]),
+            ],
+        ),
     ));
-    cases.push(("candidate_evidence_stale", promote(evo.clone(), vec![candidate(json!({})), evaluation(0.0, &both)])));
+    cases.push((
+        "candidate_evidence_stale",
+        promote(
+            evo.clone(),
+            vec![candidate(json!({})), evaluation(0.0, &both)],
+        ),
+    ));
     for (reason, req) in &cases {
         denied(req, reason, "candidate.promotable");
     }
-    passes(&promote(evo, vec![candidate(json!({})), evaluation(1_000_000.0, &both)]));
+    passes(&promote(
+        evo,
+        vec![candidate(json!({})), evaluation(1_000_000.0, &both)],
+    ));
 }
 
 #[test]
 fn critic_no_high_finding() {
     let evo = evolution(&["tests", "critic"], false);
-    let history = vec![candidate(json!({})), evaluation(1_000_000.0, &[("tests", "passed"), ("critic", "passed")])];
-    denied(&promote(evo.clone(), history.clone()), "critic_observation_missing:critic", "critic.no_high_finding");
+    let history = vec![
+        candidate(json!({})),
+        evaluation(1_000_000.0, &[("tests", "passed"), ("critic", "passed")]),
+    ];
+    denied(
+        &promote(evo.clone(), history.clone()),
+        "critic_observation_missing:critic",
+        "critic.no_high_finding",
+    );
     let mut high = history.clone();
     high.push(critic_observed(1));
-    denied(&promote(evo.clone(), high), "high_finding:critic:1", "critic.no_high_finding");
+    denied(
+        &promote(evo.clone(), high),
+        "high_finding:critic:1",
+        "critic.no_high_finding",
+    );
     let mut clean = history;
     clean.push(critic_observed(0));
     passes(&promote(evo, clean));
@@ -466,46 +586,105 @@ fn budget_rules() {
     let evo = evolution(&["tests"], true);
     let eval = evaluation(1_000_000.0, &[("tests", "passed")]);
     let within = json!({"dollars": 0.4, "seconds": 2.5, "host_observed": true});
-    denied(&promote(evo.clone(), vec![candidate(json!({})), eval.clone()]), "spend_unrecorded:c1", "budget.search");
     denied(
-        &promote(evo.clone(), vec![candidate(json!({"spend": {"dollars": 0.4, "seconds": 61, "host_observed": true}})), eval.clone()]),
+        &promote(evo.clone(), vec![candidate(json!({})), eval.clone()]),
+        "spend_unrecorded:c1",
+        "budget.search",
+    );
+    denied(
+        &promote(
+            evo.clone(),
+            vec![
+                candidate(json!({"spend": {"dollars": 0.4, "seconds": 61, "host_observed": true}})),
+                eval.clone(),
+            ],
+        ),
         "search_over_budget:seconds",
         "budget.search",
     );
     denied(
-        &promote(evo.clone(), vec![candidate(json!({"spend": {"dollars": 1.5, "seconds": 2.5, "host_observed": true}})), eval.clone()]),
+        &promote(
+            evo.clone(),
+            vec![
+                candidate(
+                    json!({"spend": {"dollars": 1.5, "seconds": 2.5, "host_observed": true}}),
+                ),
+                eval.clone(),
+            ],
+        ),
         "search_over_budget:dollars",
         "budget.search",
     );
     denied(
-        &promote(evo.clone(), vec![candidate(json!({"spend": within})), eval.clone(), finished(0.4, &[]), finished(0.7, &[])]),
+        &promote(
+            evo.clone(),
+            vec![
+                candidate(json!({"spend": within})),
+                eval.clone(),
+                finished(0.4, &[]),
+                finished(0.7, &[]),
+            ],
+        ),
         "over_budget:dollars",
         "budget.promotion",
     );
     denied(
-        &promote(evo.clone(), vec![candidate(json!({"spend": within})), eval.clone(), finished(0.4, &["other"])]),
+        &promote(
+            evo.clone(),
+            vec![
+                candidate(json!({"spend": within})),
+                eval.clone(),
+                finished(0.4, &["other"]),
+            ],
+        ),
         "unknown_spend:other",
         "budget.promotion",
     );
-    passes(&promote(evo, vec![candidate(json!({"spend": within})), eval, finished(0.4, &[])]));
+    passes(&promote(
+        evo,
+        vec![
+            candidate(json!({"spend": within})),
+            eval,
+            finished(0.4, &[]),
+        ],
+    ));
 }
 
 #[test]
 fn approval_required() {
     let mut req = base();
     req["policy"]["actions"]["review"]["approval_role"] = json!("manager");
-    expect(&req, "needs_approval", "approval_required:manager", "approval.required");
+    expect(
+        &req,
+        "needs_approval",
+        "approval_required:manager",
+        "approval.required",
+    );
     let args_hash = digest(&parse("{}").expect("json"));
-    push(&mut req, json!({"kind": "approved", "body": {"proposal_id": "p1", "role": "manager", "args_hash": "stale"}}));
-    expect(&req, "needs_approval", "approval_required:manager", "approval.required");
-    push(&mut req, json!({"kind": "approved", "body": {"proposal_id": "p1", "role": "manager", "args_hash": args_hash}}));
+    push(
+        &mut req,
+        json!({"kind": "approved", "body": {"proposal_id": "p1", "role": "manager", "args_hash": "stale"}}),
+    );
+    expect(
+        &req,
+        "needs_approval",
+        "approval_required:manager",
+        "approval.required",
+    );
+    push(
+        &mut req,
+        json!({"kind": "approved", "body": {"proposal_id": "p1", "role": "manager", "args_hash": args_hash}}),
+    );
     passes(&req);
 }
 
 #[test]
 fn reference_raises_is_an_error() {
     let mut req = base();
-    req["proposal"].as_object_mut().expect("proposal").remove("args");
+    req["proposal"]
+        .as_object_mut()
+        .expect("proposal")
+        .remove("args");
     assert_eq!(error_code(&req.to_string()), "reference_raises");
     let mut req = base();
     req["proposal"]["action"] = json!(["review"]);
@@ -515,7 +694,10 @@ fn reference_raises_is_an_error() {
 #[test]
 fn canonical_and_digest() {
     let value = parse(r#"{"b":1,"a":[1.0,true,null,"é\n",-0.0]}"#).expect("json");
-    assert_eq!(canonical(&value), r#"{"a":[1.0,true,null,"é\n",-0.0],"b":1}"#);
+    assert_eq!(
+        canonical(&value),
+        r#"{"a":[1.0,true,null,"é\n",-0.0],"b":1}"#
+    );
     assert_eq!(
         digest(&parse("{}").expect("json")),
         "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
@@ -559,7 +741,9 @@ fn wire_errors() {
     assert_eq!(error_code("   "), "malformed");
     assert_eq!(error_code("[]"), "malformed");
     assert_eq!(error_code("{\"a\":1} x"), "malformed");
-    let big = base().to_string().replace("1000000.0", "18446744073709551616");
+    let big = base()
+        .to_string()
+        .replace("1000000.0", "18446744073709551616");
     assert_eq!(error_code(&big), "unsupported");
     let surrogate = base().to_string().replace("\"p1\"", "\"\\ud800\"");
     assert_eq!(error_code(&surrogate), "unsupported");
