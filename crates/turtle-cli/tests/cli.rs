@@ -25,7 +25,7 @@ fn check_valid_exits_zero() {
         ])
         .output()
         .unwrap();
-    assert!(output.status.success(), "{:?}", output);
+    assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("digest="));
     assert!(stdout.contains("No containment claim"));
@@ -80,7 +80,7 @@ fn diff_json_widening_exits_two() {
         ])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{:?}", output);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("widening"));
 }

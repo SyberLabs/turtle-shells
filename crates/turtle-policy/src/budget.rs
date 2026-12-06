@@ -29,10 +29,10 @@ pub struct Reservation {
 struct Inner {
     ceilings: DomainBudgets,
     reserved: HashMap<BudgetMetric, u64>,
-    spent: HashMap<BudgetMetric, u64>,
     by_key: HashMap<(String, BudgetMetric), u64>,
 }
 
+/// Simulated ledger. Reservations are never settled in P0, so nothing is ever "spent".
 #[derive(Debug)]
 pub struct BudgetLedger {
     inner: Mutex<Inner>,
@@ -44,41 +44,39 @@ impl BudgetLedger {
             inner: Mutex::new(Inner {
                 ceilings,
                 reserved: HashMap::new(),
-                spent: HashMap::new(),
                 by_key: HashMap::new(),
             }),
         }
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reserves `amount` once per (operation key, metric); a retry returns the first reservation.
     pub fn try_reserve(
         &self,
         metric: BudgetMetric,
         amount: u64,
         operation_key: &OperationKey,
     ) -> Result<Reservation, Denial> {
+        let reservation = |amount| Reservation {
+            operation_key: operation_key.clone(),
+            amount,
+            metric,
+        };
         if amount == 0 {
-            return Ok(Reservation {
-                operation_key: operation_key.clone(),
-                amount: 0,
-                metric,
-            });
+            return Ok(reservation(0));
         }
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self.lock();
         let key = (operation_key.as_str().to_string(), metric);
         if let Some(existing) = inner.by_key.get(&key) {
-            return Ok(Reservation {
-                operation_key: operation_key.clone(),
-                amount: *existing,
-                metric,
-            });
+            return Ok(reservation(*existing));
         }
-        let ceiling = ceiling(&inner.ceilings, metric);
-        let spent = *inner.spent.get(&metric).unwrap_or(&0);
-        let reserved = *inner.reserved.get(&metric).unwrap_or(&0);
-        if spent.saturating_add(reserved).saturating_add(amount) > ceiling {
+        let reserved = inner.reserved.get(&metric).copied().unwrap_or(0);
+        if reserved.saturating_add(amount) > ceiling(&inner.ceilings, metric) {
             return Err(Denial::new(
                 ReasonCode::EBudget,
                 "shared domain budget exhausted",
@@ -86,30 +84,13 @@ impl BudgetLedger {
         }
         inner.by_key.insert(key, amount);
         *inner.reserved.entry(metric).or_insert(0) += amount;
-        Ok(Reservation {
-            operation_key: operation_key.clone(),
-            amount,
-            metric,
-        })
-    }
-
-    pub fn spent(&self, metric: BudgetMetric) -> u64 {
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *inner.spent.get(&metric).unwrap_or(&0)
+        Ok(reservation(amount))
     }
 
     pub fn reserved(&self, metric: BudgetMetric) -> u64 {
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *inner.reserved.get(&metric).unwrap_or(&0)
+        self.lock().reserved.get(&metric).copied().unwrap_or(0)
     }
 }
-
 fn ceiling(domain: &DomainBudgets, metric: BudgetMetric) -> u64 {
     match metric {
         BudgetMetric::ProviderAttempts => domain.provider_attempts,

@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use turtle_policy::parse_manifest;
 use turtle_policy::ReasonCode;
 
@@ -47,9 +49,11 @@ fn absolute_path_rejected() {
 fn excessive_clauses_rejected() {
     let mut grants = String::new();
     for i in 0..129 {
-        grants.push_str(&format!(
+        write!(
+            grants,
             "    - id: c{i}\n      action: github.repository.read\n      resource: registry:src\n      recipients: [owner-local]\n"
-        ));
+        )
+        .unwrap();
     }
     let yaml = format!(
         "apiVersion: turtle.syberlabs.space/v0alpha1\nkind: TurtlePolicy\nmetadata:\n  name: too-many\nspec:\n  profile: strict-local-v1\n  runtime:\n    imageRef: registry:node-worker-v1\n    argv: [\"/opt/agent/bin/worker\"]\n    cwd: /workspace/repo\n    shell: false\n  lifetime:\n    maxSeconds: 10\n  filesystem:\n    snapshotRef: registry:src\n    mountAt: /workspace/repo\n    writableSubtrees: []\n    scratchMiB: 1\n    exportSubtrees: []\n  network:\n    mode: broker-only\n    rawDestinations: []\n  data:\n    readableClasses: [internal-source]\n    recipients: [owner-local]\n  credentials:\n    bindings: []\n    export: false\n  grants:\n{grants}  mcp:\n    enabledTools: []\n    resourceReads: false\n    prompts: false\n    sampling: false\n    elicitation: false\n    asyncTasks: false\n  limits:\n    domain:\n      providerAttempts: 1\n      externalMutations: 0\n      inferenceOutputTokens: 0\n      outboundPayloadBytes: 1\n      memoryMiB: 64\n      pids: 8\n      cpuMillisPerSecond: 100\n    local:\n      memoryMiB: 64\n      pids: 8\n      cpuMillisPerSecond: 100\n  delegation:\n    maxDepth: 0\n    maxLiveChildren: 0\n    maxTotalDescendants: 0\n    allowedTemplates: []\n  audit:\n    required: true\n    payloadMode: digest-and-metadata\n"

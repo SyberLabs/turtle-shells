@@ -56,7 +56,3 @@ pub fn policy_digest(policy: &TurtlePolicy) -> Result<Digest, PolicyError> {
     let canonical = canonical_json(policy.canonical_json())?;
     Ok(sha256_domain(POLICY_DIGEST_PREFIX, canonical.as_bytes()))
 }
-
-pub fn digest_bytes(bytes: &[u8]) -> Digest {
-    sha256_domain(b"turtle-bytes-v0\n", bytes)
-}

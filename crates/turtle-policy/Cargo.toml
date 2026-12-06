@@ -26,3 +26,6 @@ path = "../../tests/adversarial/cross_product.rs"
 [[test]]
 name = "adversarial_identity"
 path = "../../tests/adversarial/identity.rs"
+
+[lints]
+workspace = true

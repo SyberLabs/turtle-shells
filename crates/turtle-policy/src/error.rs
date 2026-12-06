@@ -12,8 +12,6 @@ pub enum PolicyError {
     UnknownAction(String),
     #[error("{0}")]
     Unsupported(String),
-    #[error("{0}")]
-    Identity(String),
 }
 
 impl PolicyError {
@@ -29,16 +27,11 @@ impl PolicyError {
         Self::Unsupported(msg.into())
     }
 
-    pub fn identity(msg: impl Into<String>) -> Self {
-        Self::Identity(msg.into())
-    }
-
     pub fn reason_code(&self) -> ReasonCode {
         match self {
             Self::Schema(_) => ReasonCode::ESchema,
             Self::UnknownAction(_) => ReasonCode::EUnknownAction,
             Self::Unsupported(_) => ReasonCode::EUnsupportedEnforcement,
-            Self::Identity(_) => ReasonCode::EIdentity,
         }
     }
 }

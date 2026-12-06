@@ -1,6 +1,6 @@
 //! RFC 8785-compatible canonical JSON for the P0 integer JSON subset.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::error::PolicyError;
 
@@ -12,19 +12,14 @@ pub fn canonical_json(value: &Value) -> Result<String, PolicyError> {
 
 fn write_canonical(out: &mut String, value: &Value) -> Result<(), PolicyError> {
     match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(true) => out.push_str("true"),
-        Value::Bool(false) => out.push_str("false"),
-        Value::Number(n) => {
-            if n.as_f64().is_some() && n.as_i64().is_none() && n.as_u64().is_none() {
-                return Err(PolicyError::schema(
-                    "non-integer JSON numbers cannot be canonicalized",
-                ));
-            }
-            out.push_str(&n.to_string());
+        Value::Number(n) if n.as_i64().is_none() && n.as_u64().is_none() => {
+            return Err(PolicyError::schema(
+                "non-integer JSON numbers cannot be canonicalized",
+            ));
         }
-        Value::String(s) => {
-            out.push_str(&serde_json::to_string(s).map_err(|e| PolicyError::schema(e.to_string()))?)
+        // serde_json writes scalars (and escapes strings) exactly as RFC 8785 asks.
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            out.push_str(&value.to_string());
         }
         Value::Array(items) => {
             out.push('[');
@@ -36,27 +31,20 @@ fn write_canonical(out: &mut String, value: &Value) -> Result<(), PolicyError> {
             }
             out.push(']');
         }
-        Value::Object(map) => write_object(out, map)?,
-    }
-    Ok(())
-}
-
-fn write_object(out: &mut String, map: &Map<String, Value>) -> Result<(), PolicyError> {
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort_by_key(|a| utf16_code_units(a));
-    out.push('{');
-    for (i, key) in keys.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_by_key(|key| key.encode_utf16().collect::<Vec<u16>>());
+            out.push('{');
+            for (i, key) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::from(key.as_str()).to_string());
+                out.push(':');
+                write_canonical(out, &map[key])?;
+            }
+            out.push('}');
         }
-        out.push_str(&serde_json::to_string(key).map_err(|e| PolicyError::schema(e.to_string()))?);
-        out.push(':');
-        write_canonical(out, &map[*key])?;
     }
-    out.push('}');
     Ok(())
-}
-
-fn utf16_code_units(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
 }

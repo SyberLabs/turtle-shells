@@ -18,3 +18,6 @@ turtle-policy.workspace = true
 
 [dev-dependencies]
 turtle-policy.workspace = true
+
+[lints]
+workspace = true

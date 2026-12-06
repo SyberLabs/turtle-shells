@@ -11,9 +11,9 @@ fn ceilings(provider_attempts: u64) -> DomainBudgets {
         external_mutations: 0,
         inference_output_tokens: 0,
         outbound_payload_bytes: 0,
-        memory_mib: Some(64),
-        pids: Some(8),
-        cpu_millis_per_second: Some(100),
+        memory_mib: 64,
+        pids: 8,
+        cpu_millis_per_second: 100,
     }
 }
 

@@ -5,13 +5,12 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::actions::is_registered_action_str;
-use crate::constraints::{ConstraintSet, ObligationSet};
+use crate::actions::is_registered_action;
+use crate::constraints::{ApprovalObligation, ConstraintSet, ObligationSet};
 use crate::error::PolicyError;
 use crate::grant::{
-    AuditSpec, ClauseEffect, CredentialSpec, DelegationPolicy, DisclosureEnvelope, DomainBudgets,
-    FilesystemSpec, GrantClause, Lifetime, LimitSet, LocalBudgets, McpSpec, NetworkSpec,
-    RuntimeSpec, TurtlePolicy,
+    AuditSpec, ClauseEffect, DelegationPolicy, DisclosureEnvelope, FilesystemSpec, GrantClause,
+    Lifetime, LimitSet, McpSpec, RuntimeSpec, TurtlePolicy,
 };
 use crate::ids::{
     ActionId, ClauseId, CredentialBindingId, PolicyName, RecipientId, ResourceId, TemplateId,
@@ -43,26 +42,17 @@ struct WireMeta {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct WireSpec {
     profile: String,
-    runtime: WireRuntime,
+    runtime: RuntimeSpec,
     lifetime: WireLifetime,
     filesystem: WireFilesystem,
     network: WireNetwork,
     data: WireData,
     credentials: WireCredentials,
     grants: Vec<Value>,
-    mcp: WireMcp,
-    limits: WireLimits,
+    mcp: McpSpec,
+    limits: LimitSet,
     delegation: WireDelegation,
-    audit: WireAudit,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireRuntime {
-    image_ref: String,
-    argv: Vec<String>,
-    cwd: String,
-    shell: bool,
+    audit: AuditSpec,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,58 +97,11 @@ struct WireCredentials {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireMcp {
-    enabled_tools: Vec<String>,
-    resource_reads: bool,
-    prompts: bool,
-    sampling: bool,
-    elicitation: bool,
-    async_tasks: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireLimits {
-    domain: WireDomain,
-    local: WireLocal,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireDomain {
-    provider_attempts: u64,
-    external_mutations: u64,
-    inference_output_tokens: u64,
-    outbound_payload_bytes: u64,
-    #[serde(rename = "memoryMiB")]
-    memory_mib: u64,
-    pids: u64,
-    cpu_millis_per_second: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireLocal {
-    #[serde(rename = "memoryMiB")]
-    memory_mib: u64,
-    pids: u64,
-    cpu_millis_per_second: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct WireDelegation {
     max_depth: u8,
     max_live_children: u32,
     max_total_descendants: u32,
     allowed_templates: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireAudit {
-    required: bool,
-    payload_mode: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -199,69 +142,153 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<TurtlePolicy, PolicyError> {
     compile_wire(wire)
 }
 
+/// The first failed rule, in the order the rules are listed.
+fn first_failure(rules: Vec<(bool, PolicyError)>) -> Result<(), PolicyError> {
+    match rules.into_iter().find(|(failed, _)| *failed) {
+        Some((_, err)) => Err(err),
+        None => Ok(()),
+    }
+}
+
+fn check_header(wire: &WireDoc) -> Result<PolicyName, PolicyError> {
+    first_failure(vec![
+        (
+            wire.api_version != crate::API_VERSION,
+            PolicyError::schema("unsupported apiVersion"),
+        ),
+        (
+            wire.kind != "TurtlePolicy",
+            PolicyError::schema("kind must be TurtlePolicy"),
+        ),
+        (
+            wire.spec.profile != "strict-local-v1",
+            PolicyError::unsupported("unsupported profile"),
+        ),
+    ])?;
+    PolicyName::new(wire.metadata.name.clone())
+}
+
+fn check_spec(spec: &WireSpec) -> Result<(), PolicyError> {
+    first_failure(vec![
+        (
+            spec.runtime.cwd != ALLOWED_CWD,
+            PolicyError::schema(format!("cwd must be {ALLOWED_CWD} in P0")),
+        ),
+        (
+            spec.filesystem.mount_at != ALLOWED_MOUNT,
+            PolicyError::schema(format!("mountAt must be {ALLOWED_MOUNT} in P0")),
+        ),
+        (
+            spec.network.mode != "broker-only",
+            PolicyError::unsupported("network.mode must be broker-only"),
+        ),
+        (
+            !spec.network.raw_destinations.is_empty(),
+            PolicyError::unsupported("rawDestinations are not allowed"),
+        ),
+        (
+            spec.credentials.export,
+            PolicyError::unsupported("credential export is not allowed"),
+        ),
+        (
+            !(1..=86_400).contains(&spec.lifetime.max_seconds),
+            PolicyError::schema("maxSeconds out of range"),
+        ),
+        (
+            spec.delegation.max_depth > crate::limits::MAX_DELEGATION_DEPTH,
+            PolicyError::schema("delegation depth exceeds maximum of 4"),
+        ),
+        (
+            spec.audit.payload_mode != "digest-and-metadata",
+            PolicyError::unsupported("unsupported audit payloadMode"),
+        ),
+    ])
+}
+
 fn compile_wire(wire: WireDoc) -> Result<TurtlePolicy, PolicyError> {
-    if wire.api_version != crate::API_VERSION {
-        return Err(PolicyError::schema("unsupported apiVersion"));
-    }
-    if wire.kind != "TurtlePolicy" {
-        return Err(PolicyError::schema("kind must be TurtlePolicy"));
-    }
-    if wire.spec.profile != "strict-local-v1" {
-        return Err(PolicyError::unsupported("unsupported profile"));
-    }
-    let name = PolicyName::new(wire.metadata.name)?;
-    if wire.spec.runtime.cwd != ALLOWED_CWD {
-        return Err(PolicyError::schema(format!(
-            "cwd must be {ALLOWED_CWD} in P0"
-        )));
-    }
-    if wire.spec.filesystem.mount_at != ALLOWED_MOUNT {
-        return Err(PolicyError::schema(format!(
-            "mountAt must be {ALLOWED_MOUNT} in P0"
-        )));
-    }
-    if wire.spec.network.mode != "broker-only" {
-        return Err(PolicyError::unsupported("network.mode must be broker-only"));
-    }
-    if !wire.spec.network.raw_destinations.is_empty() {
-        return Err(PolicyError::unsupported("rawDestinations are not allowed"));
-    }
-    if wire.spec.credentials.export {
-        return Err(PolicyError::unsupported("credential export is not allowed"));
-    }
-    if wire.spec.lifetime.max_seconds == 0 || wire.spec.lifetime.max_seconds > 86_400 {
-        return Err(PolicyError::schema("maxSeconds out of range"));
-    }
-    if wire.spec.delegation.max_depth > crate::limits::MAX_DELEGATION_DEPTH {
-        return Err(PolicyError::schema("delegation depth exceeds maximum of 4"));
-    }
-    if wire.spec.audit.payload_mode != "digest-and-metadata" {
-        return Err(PolicyError::unsupported("unsupported audit payloadMode"));
-    }
+    let name = check_header(&wire)?;
+    let spec = wire.spec;
+    check_spec(&spec)?;
+    let filesystem = compile_filesystem(spec.filesystem)?;
+    let disclosure = DisclosureEnvelope {
+        recipients: id_set(spec.data.recipients, RecipientId::new)?,
+        readable_classes: spec.data.readable_classes.into_iter().collect(),
+    };
+    let bindings = id_set(spec.credentials.bindings, CredentialBindingId::new)?;
+    let clauses = compile_grants(spec.grants, &bindings, &disclosure.recipients)?;
+    let lifetime = Lifetime {
+        max_seconds: spec.lifetime.max_seconds,
+        expires_at: parse_expires_at(spec.lifetime.expires_at.as_deref())?,
+    };
+    let delegation = DelegationPolicy {
+        allowed_templates: id_set(spec.delegation.allowed_templates, TemplateId::new)?,
+        max_depth: spec.delegation.max_depth,
+        max_live_children: spec.delegation.max_live_children,
+        max_total_descendants: spec.delegation.max_total_descendants,
+    };
+    let canonical = serde_json::json!({
+        "apiVersion": crate::API_VERSION,
+        "kind": "TurtlePolicy",
+        "metadata": { "name": name.as_str() },
+        "spec": {
+            "profile": "strict-local-v1",
+            "runtime": spec.runtime,
+            "lifetime": lifetime,
+            "filesystem": filesystem,
+            "network": { "mode": "broker-only", "rawDestinations": [] },
+            "data": disclosure,
+            "credentials": { "bindings": bindings, "export": false },
+            "grants": clauses,
+            "mcp": spec.mcp,
+            "limits": spec.limits,
+            "delegation": delegation,
+            "audit": spec.audit,
+        }
+    });
+    Ok(TurtlePolicy {
+        name: name.as_str().to_string(),
+        canonical,
+        clauses,
+        limits: spec.limits,
+        delegation,
+        lifetime,
+        disclosure,
+        filesystem,
+    })
+}
 
-    let writable = parse_paths(&wire.spec.filesystem.writable_subtrees)?;
-    let export = parse_paths(&wire.spec.filesystem.export_subtrees)?;
-    reject_overlaps(&writable)?;
-    reject_overlaps(&export)?;
+fn compile_filesystem(wire: WireFilesystem) -> Result<FilesystemSpec, PolicyError> {
+    let filesystem = FilesystemSpec {
+        writable_subtrees: parse_paths(&wire.writable_subtrees)?,
+        export_subtrees: parse_paths(&wire.export_subtrees)?,
+        snapshot_ref: wire.snapshot_ref,
+        mount_at: wire.mount_at,
+        scratch_mib: wire.scratch_mib,
+    };
+    reject_overlaps(&filesystem.writable_subtrees)?;
+    reject_overlaps(&filesystem.export_subtrees)?;
+    Ok(filesystem)
+}
 
-    let mut envelope_recipients = BTreeSet::new();
-    for recipient in &wire.spec.data.recipients {
-        envelope_recipients.insert(RecipientId::new(recipient.clone())?);
-    }
-    let mut bindings = BTreeSet::new();
-    for binding in &wire.spec.credentials.bindings {
-        bindings.insert(CredentialBindingId::new(binding.clone())?);
-    }
+fn id_set<T: Ord>(
+    raw: Vec<String>,
+    parse: impl Fn(String) -> Result<T, PolicyError>,
+) -> Result<BTreeSet<T>, PolicyError> {
+    raw.into_iter().map(parse).collect()
+}
 
-    if wire.spec.grants.len() > MAX_GRANT_CLAUSES {
+fn compile_grants(
+    grants: Vec<Value>,
+    bindings: &BTreeSet<CredentialBindingId>,
+    envelope_recipients: &BTreeSet<RecipientId>,
+) -> Result<Vec<GrantClause>, PolicyError> {
+    if grants.len() > MAX_GRANT_CLAUSES {
         return Err(PolicyError::schema("too many grant clauses"));
     }
-
-    let mut clauses = Vec::new();
-    let mut seen_ids = BTreeSet::new();
-    for grant in wire.spec.grants {
-        let clause = compile_grant(grant, &bindings, &envelope_recipients)?;
-        if !seen_ids.insert(clause.id.as_str().to_string()) {
+    let mut clauses: Vec<GrantClause> = Vec::new();
+    for grant in grants {
+        let clause = compile_grant(grant, bindings, envelope_recipients)?;
+        if clauses.iter().any(|c| c.id == clause.id) {
             return Err(PolicyError::schema(format!(
                 "duplicate grant id `{}`",
                 clause.id
@@ -269,107 +296,7 @@ fn compile_wire(wire: WireDoc) -> Result<TurtlePolicy, PolicyError> {
         }
         clauses.push(clause);
     }
-
-    let lifetime = Lifetime {
-        max_seconds: wire.spec.lifetime.max_seconds,
-        expires_at: match wire.spec.lifetime.expires_at {
-            Some(raw) => Some(parse_expires_at(&raw)?),
-            None => None,
-        },
-    };
-
-    let mut templates = BTreeSet::new();
-    for template in wire.spec.delegation.allowed_templates {
-        templates.insert(TemplateId::new(template)?);
-    }
-
-    let filesystem = FilesystemSpec {
-        snapshot_ref: wire.spec.filesystem.snapshot_ref,
-        mount_at: wire.spec.filesystem.mount_at,
-        writable_subtrees: writable,
-        scratch_mib: wire.spec.filesystem.scratch_mib,
-        export_subtrees: export,
-    };
-    let disclosure = DisclosureEnvelope {
-        readable_classes: wire.spec.data.readable_classes.into_iter().collect(),
-        recipients: envelope_recipients,
-    };
-    let credentials = CredentialSpec {
-        bindings,
-        export: false,
-    };
-    let limits = LimitSet {
-        domain: DomainBudgets {
-            provider_attempts: wire.spec.limits.domain.provider_attempts,
-            external_mutations: wire.spec.limits.domain.external_mutations,
-            inference_output_tokens: wire.spec.limits.domain.inference_output_tokens,
-            outbound_payload_bytes: wire.spec.limits.domain.outbound_payload_bytes,
-            memory_mib: Some(wire.spec.limits.domain.memory_mib),
-            pids: Some(wire.spec.limits.domain.pids),
-            cpu_millis_per_second: Some(wire.spec.limits.domain.cpu_millis_per_second),
-        },
-        local: LocalBudgets {
-            memory_mib: Some(wire.spec.limits.local.memory_mib),
-            pids: Some(wire.spec.limits.local.pids),
-            cpu_millis_per_second: Some(wire.spec.limits.local.cpu_millis_per_second),
-        },
-    };
-    let delegation = DelegationPolicy {
-        max_depth: wire.spec.delegation.max_depth,
-        max_live_children: wire.spec.delegation.max_live_children,
-        max_total_descendants: wire.spec.delegation.max_total_descendants,
-        allowed_templates: templates,
-    };
-    let runtime = RuntimeSpec {
-        image_ref: wire.spec.runtime.image_ref,
-        argv: wire.spec.runtime.argv,
-        cwd: wire.spec.runtime.cwd,
-        shell: wire.spec.runtime.shell,
-    };
-    let mcp = McpSpec {
-        enabled_tools: wire.spec.mcp.enabled_tools,
-        resource_reads: wire.spec.mcp.resource_reads,
-        prompts: wire.spec.mcp.prompts,
-        sampling: wire.spec.mcp.sampling,
-        elicitation: wire.spec.mcp.elicitation,
-        async_tasks: wire.spec.mcp.async_tasks,
-    };
-    let audit = AuditSpec {
-        required: wire.spec.audit.required,
-        payload_mode: wire.spec.audit.payload_mode,
-    };
-
-    let canonical = canonical_policy(
-        name.as_str(),
-        &clauses,
-        &limits,
-        &delegation,
-        &lifetime,
-        &disclosure,
-        &filesystem,
-        &credentials,
-        &mcp,
-        &runtime,
-        &audit,
-    );
-
-    Ok(TurtlePolicy::new(
-        name.as_str().to_string(),
-        canonical,
-        clauses,
-        limits,
-        delegation,
-        lifetime,
-        disclosure,
-        filesystem,
-        NetworkSpec {
-            mode: "broker-only".to_string(),
-        },
-        credentials,
-        mcp,
-        runtime,
-        audit,
-    ))
+    Ok(clauses)
 }
 
 fn compile_grant(
@@ -384,55 +311,27 @@ fn compile_grant(
     if resources.len() > MAX_RESOURCE_IDS_PER_CLAUSE {
         return Err(PolicyError::schema("too many resource IDs in clause"));
     }
-    let mut action_set = BTreeSet::new();
-    for action in actions {
-        if !is_registered_action_str(&action) {
-            return Err(PolicyError::unknown_action(format!(
-                "unknown action `{action}`"
-            )));
+    let actions = id_set(actions, parse_action)?;
+    let resources = id_set(resources, ResourceId::new)?;
+    let recipients = id_set(wire.recipients, |raw| {
+        let id = RecipientId::new(raw)?;
+        if envelope_recipients.contains(&id) {
+            return Ok(id);
         }
-        action_set.insert(ActionId::new(action)?);
+        Err(PolicyError::schema(format!(
+            "recipient `{id}` is not in the disclosure envelope"
+        )))
+    })?;
+    let credential = wire.credential.map(CredentialBindingId::new).transpose()?;
+    if let Some(id) = credential.as_ref().filter(|id| !bindings.contains(id)) {
+        return Err(PolicyError::schema(format!(
+            "credential binding `{id}` is not declared"
+        )));
     }
-    let mut resource_set = BTreeSet::new();
-    for resource in resources {
-        resource_set.insert(ResourceId::new(resource)?);
-    }
-    let mut recipients = BTreeSet::new();
-    for recipient in wire.recipients {
-        let id = RecipientId::new(recipient)?;
-        if !envelope_recipients.contains(&id) {
-            return Err(PolicyError::schema(format!(
-                "recipient `{id}` is not in the disclosure envelope"
-            )));
-        }
-        recipients.insert(id);
-    }
-    let credential = match wire.credential {
-        Some(raw) => {
-            let id = CredentialBindingId::new(raw)?;
-            if !bindings.contains(&id) {
-                return Err(PolicyError::schema(format!(
-                    "credential binding `{id}` is not declared"
-                )));
-            }
-            Some(id)
-        }
-        None => None,
-    };
     let constraints = ConstraintSet::from_yaml_map(&wire.constraints)?;
     let mut obligations = ObligationSet::from_constraints(&constraints);
-    if let Some(extra) = wire.obligations {
-        if let Some(approval) = extra.approval {
-            obligations.approval = match approval.as_str() {
-                "none" => crate::constraints::ApprovalObligation::None,
-                "exact" => crate::constraints::ApprovalObligation::Exact,
-                other => {
-                    return Err(PolicyError::unsupported(format!(
-                        "unsupported approval obligation `{other}`"
-                    )));
-                }
-            };
-        }
+    if let Some(approval) = wire.obligations.and_then(|o| o.approval) {
+        obligations.approval = ApprovalObligation::parse(&approval)?;
     }
     let effect = match wire.effect.as_deref() {
         None | Some("permit") => ClauseEffect::Permit,
@@ -442,13 +341,22 @@ fn compile_grant(
     Ok(GrantClause {
         id: ClauseId::new(wire.id)?,
         effect,
-        actions: action_set,
-        resources: resource_set,
+        actions,
+        resources,
         credential,
         recipients,
         constraints,
         obligations,
     })
+}
+
+fn parse_action(raw: String) -> Result<ActionId, PolicyError> {
+    if !is_registered_action(&raw) {
+        return Err(PolicyError::unknown_action(format!(
+            "unknown action `{raw}`"
+        )));
+    }
+    ActionId::new(raw)
 }
 
 fn exclusive_set(
@@ -458,13 +366,10 @@ fn exclusive_set(
 ) -> Result<Vec<String>, PolicyError> {
     match (singular, plural) {
         (Some(one), None) => Ok(vec![one]),
-        (None, Some(many)) => {
-            if many.is_empty() {
-                Err(PolicyError::schema(format!("{field}s must not be empty")))
-            } else {
-                Ok(many)
-            }
+        (None, Some(many)) if many.is_empty() => {
+            Err(PolicyError::schema(format!("{field}s must not be empty")))
         }
+        (None, Some(many)) => Ok(many),
         (Some(_), Some(_)) => Err(PolicyError::schema(format!(
             "specify `{field}` or `{field}s`, not both"
         ))),
@@ -481,57 +386,18 @@ fn parse_paths(items: &[String]) -> Result<Vec<RelPath>, PolicyError> {
 
 fn reject_overlaps(paths: &[RelPath]) -> Result<(), PolicyError> {
     for (i, a) in paths.iter().enumerate() {
-        for b in paths.iter().skip(i + 1) {
-            if a.overlaps(b) {
-                return Err(PolicyError::schema(format!(
-                    "overlapping path roots `{a}` and `{b}`"
-                )));
-            }
+        if let Some(b) = paths[i + 1..].iter().find(|b| a.overlaps(b)) {
+            return Err(PolicyError::schema(format!(
+                "overlapping path roots `{a}` and `{b}`"
+            )));
         }
     }
     Ok(())
 }
 
-fn parse_expires_at(raw: &str) -> Result<u64, PolicyError> {
-    if let Ok(n) = raw.parse::<u64>() {
-        return Ok(n);
-    }
-    Err(PolicyError::schema(
-        "expiresAt must be a decimal unix timestamp string",
-    ))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn canonical_policy(
-    name: &str,
-    clauses: &[GrantClause],
-    limits: &LimitSet,
-    delegation: &DelegationPolicy,
-    lifetime: &Lifetime,
-    disclosure: &DisclosureEnvelope,
-    filesystem: &FilesystemSpec,
-    credentials: &CredentialSpec,
-    mcp: &McpSpec,
-    runtime: &RuntimeSpec,
-    audit: &AuditSpec,
-) -> Value {
-    serde_json::json!({
-        "apiVersion": crate::API_VERSION,
-        "kind": "TurtlePolicy",
-        "metadata": { "name": name },
-        "spec": {
-            "profile": "strict-local-v1",
-            "runtime": runtime,
-            "lifetime": lifetime,
-            "filesystem": filesystem,
-            "network": { "mode": "broker-only", "rawDestinations": [] },
-            "data": disclosure,
-            "credentials": credentials,
-            "grants": clauses,
-            "mcp": mcp,
-            "limits": limits,
-            "delegation": delegation,
-            "audit": audit,
-        }
-    })
+fn parse_expires_at(raw: Option<&str>) -> Result<Option<u64>, PolicyError> {
+    let parse = |raw: &str| raw.parse::<u64>();
+    raw.map(parse)
+        .transpose()
+        .map_err(|_| PolicyError::schema("expiresAt must be a decimal unix timestamp string"))
 }

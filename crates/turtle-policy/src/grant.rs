@@ -51,25 +51,32 @@ impl TurtleIdentity {
     }
 }
 
+/// Manifest sections that need no checks beyond their types. They read the manifest's
+/// camelCase names and write `snake_case`, the canonical form that the policy digest hashes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all(deserialize = "camelCase"))]
 pub struct DomainBudgets {
     pub provider_attempts: u64,
     pub external_mutations: u64,
     pub inference_output_tokens: u64,
     pub outbound_payload_bytes: u64,
-    pub memory_mib: Option<u64>,
-    pub pids: Option<u64>,
-    pub cpu_millis_per_second: Option<u64>,
+    #[serde(rename(deserialize = "memoryMiB"))]
+    pub memory_mib: u64,
+    pub pids: u64,
+    pub cpu_millis_per_second: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all(deserialize = "camelCase"))]
 pub struct LocalBudgets {
-    pub memory_mib: Option<u64>,
-    pub pids: Option<u64>,
-    pub cpu_millis_per_second: Option<u64>,
+    #[serde(rename(deserialize = "memoryMiB"))]
+    pub memory_mib: u64,
+    pub pids: u64,
+    pub cpu_millis_per_second: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LimitSet {
     pub domain: DomainBudgets,
     pub local: LocalBudgets,
@@ -89,13 +96,6 @@ pub struct Lifetime {
     pub expires_at: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevisionVector {
-    pub policy: u64,
-    pub registry: u64,
-    pub runtime: u64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisclosureEnvelope {
     pub readable_classes: BTreeSet<String>,
@@ -112,17 +112,7 @@ pub struct FilesystemSpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NetworkSpec {
-    pub mode: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CredentialSpec {
-    pub bindings: BTreeSet<CredentialBindingId>,
-    pub export: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all(deserialize = "camelCase"))]
 pub struct McpSpec {
     pub enabled_tools: Vec<String>,
     pub resource_reads: bool,
@@ -133,6 +123,7 @@ pub struct McpSpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all(deserialize = "camelCase"))]
 pub struct RuntimeSpec {
     pub image_ref: String,
     pub argv: Vec<String>,
@@ -141,6 +132,7 @@ pub struct RuntimeSpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all(deserialize = "camelCase"))]
 pub struct AuditSpec {
     pub required: bool,
     pub payload_mode: String,
@@ -153,61 +145,23 @@ pub struct EffectiveGrant {
     pub limits: LimitSet,
     pub delegation: DelegationPolicy,
     pub lifetime: Lifetime,
-    pub revisions: RevisionVector,
     pub disclosure: DisclosureEnvelope,
 }
 
+/// A parsed, validated policy. Only `parse_manifest` builds one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurtlePolicy {
-    name: String,
-    canonical: serde_json::Value,
-    clauses: Vec<GrantClause>,
-    limits: LimitSet,
-    delegation: DelegationPolicy,
-    lifetime: Lifetime,
-    disclosure: DisclosureEnvelope,
-    filesystem: FilesystemSpec,
-    network: NetworkSpec,
-    credentials: CredentialSpec,
-    mcp: McpSpec,
-    runtime: RuntimeSpec,
-    audit: AuditSpec,
+    pub(crate) name: String,
+    pub(crate) canonical: serde_json::Value,
+    pub(crate) clauses: Vec<GrantClause>,
+    pub(crate) limits: LimitSet,
+    pub(crate) delegation: DelegationPolicy,
+    pub(crate) lifetime: Lifetime,
+    pub(crate) disclosure: DisclosureEnvelope,
+    pub(crate) filesystem: FilesystemSpec,
 }
 
 impl TurtlePolicy {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        name: String,
-        canonical: serde_json::Value,
-        clauses: Vec<GrantClause>,
-        limits: LimitSet,
-        delegation: DelegationPolicy,
-        lifetime: Lifetime,
-        disclosure: DisclosureEnvelope,
-        filesystem: FilesystemSpec,
-        network: NetworkSpec,
-        credentials: CredentialSpec,
-        mcp: McpSpec,
-        runtime: RuntimeSpec,
-        audit: AuditSpec,
-    ) -> Self {
-        Self {
-            name,
-            canonical,
-            clauses,
-            limits,
-            delegation,
-            lifetime,
-            disclosure,
-            filesystem,
-            network,
-            credentials,
-            mcp,
-            runtime,
-            audit,
-        }
-    }
-
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -240,26 +194,6 @@ impl TurtlePolicy {
         &self.filesystem
     }
 
-    pub fn network(&self) -> &NetworkSpec {
-        &self.network
-    }
-
-    pub fn credentials(&self) -> &CredentialSpec {
-        &self.credentials
-    }
-
-    pub fn mcp(&self) -> &McpSpec {
-        &self.mcp
-    }
-
-    pub fn runtime(&self) -> &RuntimeSpec {
-        &self.runtime
-    }
-
-    pub fn audit(&self) -> &AuditSpec {
-        &self.audit
-    }
-
     pub fn compile(&self, identity: TurtleIdentity) -> EffectiveGrant {
         EffectiveGrant {
             identity,
@@ -267,7 +201,6 @@ impl TurtlePolicy {
             limits: self.limits.clone(),
             delegation: self.delegation.clone(),
             lifetime: self.lifetime.clone(),
-            revisions: RevisionVector::default(),
             disclosure: self.disclosure.clone(),
         }
     }

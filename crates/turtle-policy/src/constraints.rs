@@ -23,6 +23,16 @@ impl ApprovalObligation {
         }
     }
 
+    pub fn parse(raw: &str) -> Result<Self, PolicyError> {
+        match raw {
+            "none" => Ok(Self::None),
+            "exact" => Ok(Self::Exact),
+            _ => Err(PolicyError::unsupported(format!(
+                "unsupported approval obligation `{raw}`"
+            ))),
+        }
+    }
+
     pub fn is_stronger_or_equal(self, other: Self) -> bool {
         self >= other
     }
@@ -50,11 +60,10 @@ impl ConstraintSet {
         if map.len() > crate::limits::MAX_CONSTRAINT_FIELDS_PER_CLAUSE {
             return Err(PolicyError::schema("too many constraint fields in clause"));
         }
-        let mut fields = BTreeMap::new();
-        for (key, value) in map {
-            let constraint = parse_constraint(key, value)?;
-            fields.insert(key.clone(), constraint);
-        }
+        let fields = map
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), parse_constraint(key, value)?)))
+            .collect::<Result<_, PolicyError>>()?;
         Ok(Self { fields })
     }
 
@@ -64,10 +73,6 @@ impl ConstraintSet {
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Constraint)> {
         self.fields.iter()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.fields.is_empty()
     }
 }
 
@@ -86,40 +91,37 @@ fn parse_constraint(key: &str, value: &serde_json::Value) -> Result<Constraint, 
             value: expect_string(key, value)?,
         }),
         "pathSubtrees" => {
-            let Some(items) = value.as_array() else {
-                return Err(PolicyError::schema("pathSubtrees must be an array"));
-            };
+            let items = value
+                .as_array()
+                .ok_or_else(|| PolicyError::schema("pathSubtrees must be an array"))?;
             if items.len() > crate::limits::MAX_PATH_ROOTS {
                 return Err(PolicyError::schema("too many path roots"));
             }
-            let mut paths = Vec::new();
-            for item in items {
-                let Some(s) = item.as_str() else {
-                    return Err(PolicyError::schema("pathSubtrees entries must be strings"));
-                };
-                paths.push(RelPath::parse(s)?);
-            }
+            let paths = items
+                .iter()
+                .map(parse_path_item)
+                .collect::<Result<_, _>>()?;
             Ok(Constraint::PathSubtrees { paths })
         }
         "approval" => {
-            let Some(s) = value.as_str() else {
-                return Err(PolicyError::schema("approval must be a string"));
-            };
-            let obligation = match s {
-                "none" => ApprovalObligation::None,
-                "exact" => ApprovalObligation::Exact,
-                _ => {
-                    return Err(PolicyError::unsupported(format!(
-                        "unsupported approval obligation `{s}`"
-                    )));
-                }
-            };
-            Ok(Constraint::Approval { obligation })
+            let raw = value
+                .as_str()
+                .ok_or_else(|| PolicyError::schema("approval must be a string"))?;
+            Ok(Constraint::Approval {
+                obligation: ApprovalObligation::parse(raw)?,
+            })
         }
         other => Err(PolicyError::unsupported(format!(
             "unsupported constraint kind `{other}`"
         ))),
     }
+}
+
+fn parse_path_item(item: &serde_json::Value) -> Result<RelPath, PolicyError> {
+    let raw = item
+        .as_str()
+        .ok_or_else(|| PolicyError::schema("pathSubtrees entries must be strings"))?;
+    RelPath::parse(raw)
 }
 
 fn expect_u64(key: &str, value: &serde_json::Value) -> Result<u64, PolicyError> {
@@ -142,14 +144,12 @@ pub struct ObligationSet {
 
 impl ObligationSet {
     pub fn from_constraints(constraints: &ConstraintSet) -> Self {
-        let approval = constraints
-            .get("approval")
-            .and_then(|c| match c {
-                Constraint::Approval { obligation } => Some(*obligation),
-                _ => None,
-            })
-            .unwrap_or(ApprovalObligation::None);
-        Self { approval }
+        match constraints.get("approval") {
+            Some(Constraint::Approval { obligation }) => Self {
+                approval: *obligation,
+            },
+            _ => Self::default(),
+        }
     }
 
     pub fn is_satisfied(&self, approval_valid: bool) -> bool {

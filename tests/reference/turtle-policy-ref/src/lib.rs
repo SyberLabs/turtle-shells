@@ -3,6 +3,10 @@
 //! This crate reimplements the P0 eligibility formula and must not call
 //! the production decision function.
 
+// Ratchet: `decide` is the independent oracle (docs/decisions/0005) and stays as written,
+// so it is not reshaped to match production. Its size may only go down.
+#![allow(clippy::cognitive_complexity, clippy::too_many_lines)]
+
 use turtle_policy::actions::is_registered_action;
 use turtle_policy::constraints::Constraint;
 use turtle_policy::grant::{ClauseEffect, EffectiveGrant, GrantClause};
@@ -16,7 +20,7 @@ pub fn decide(grant: &EffectiveGrant, request: &EffectRequest, ctx: &TrustedCont
     if !ctx.ancestors_active {
         return Decision::deny(ReasonCode::EAncestorRevoked, "ancestor revoked");
     }
-    if !is_registered_action(&request.action) {
+    if !is_registered_action(request.action.as_str()) {
         return Decision::deny(ReasonCode::EUnknownAction, "unknown action");
     }
     if !ctx.adapter_valid {

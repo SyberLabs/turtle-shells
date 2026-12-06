@@ -1,128 +1,107 @@
 //! Conservative one-parent-clause subsumption. Unions are rejected.
 
-use crate::constraints::{Constraint, ObligationSet};
+use crate::constraints::{Constraint, ConstraintSet};
 use crate::grant::{ClauseEffect, EffectiveGrant, GrantClause};
-use crate::reason::{Denial, ReasonCode};
+use crate::reason::{Denial, ReasonCode, Rule};
 
 pub fn check_attenuation(parent: &EffectiveGrant, child: &EffectiveGrant) -> Result<(), Denial> {
-    if child.identity.root_id != parent.identity.root_id {
-        return Err(Denial::new(
+    let (c, p) = (child, parent);
+    Denial::first_broken(&[
+        (
+            c.identity.root_id != p.identity.root_id,
             ReasonCode::EIdentity,
             "child root_id does not match parent root",
-        ));
-    }
-    if child.identity.parent_id.as_deref() != Some(parent.identity.id.as_str()) {
-        return Err(Denial::new(
+        ),
+        (
+            c.identity.parent_id.as_deref() != Some(p.identity.id.as_str()),
             ReasonCode::EIdentity,
             "child parent_id does not match parent id",
-        ));
-    }
-    let remaining_depth = parent.delegation.max_depth.saturating_sub(1);
-    if child.delegation.max_depth > remaining_depth {
-        return Err(Denial::new(
+        ),
+        (
+            c.delegation.max_depth > p.delegation.max_depth.saturating_sub(1),
             ReasonCode::EDepth,
             "child delegation depth exceeds remaining ancestor capacity",
-        ));
-    }
-    if child.delegation.max_live_children > parent.delegation.max_live_children {
-        return Err(Denial::new(
-            ReasonCode::EDelegationWidens,
-            "child live-children ceiling exceeds parent",
-        ));
-    }
-    if child.delegation.max_total_descendants > parent.delegation.max_total_descendants {
-        return Err(Denial::new(
-            ReasonCode::EDelegationWidens,
-            "child descendant ceiling exceeds parent",
-        ));
-    }
-    if child.lifetime.max_seconds > parent.lifetime.max_seconds {
-        return Err(Denial::new(
-            ReasonCode::EDelegationWidens,
-            "child lifetime exceeds parent",
-        ));
-    }
-    match (child.lifetime.expires_at, parent.lifetime.expires_at) {
-        (Some(c), Some(p)) if c > p => {
-            return Err(Denial::new(
-                ReasonCode::EDelegationWidens,
-                "child expires later than parent",
-            ));
-        }
-        (None, Some(_)) => {
-            return Err(Denial::new(
-                ReasonCode::EDelegationWidens,
-                "child removes parent expiry",
-            ));
-        }
-        _ => {}
-    }
-    if child.limits.domain.provider_attempts > parent.limits.domain.provider_attempts
-        || child.limits.domain.external_mutations > parent.limits.domain.external_mutations
-        || child.limits.domain.inference_output_tokens
-            > parent.limits.domain.inference_output_tokens
-        || child.limits.domain.outbound_payload_bytes > parent.limits.domain.outbound_payload_bytes
+        ),
+    ])?;
+    Denial::first_broken(&widening_rules(c, p))?;
+    match c
+        .clauses
+        .iter()
+        .find(|clause| !p.clauses.iter().any(|pc| clause_subsumes(pc, clause)))
     {
-        return Err(Denial::new(
+        Some(clause) => Err(Denial::new(
             ReasonCode::EDelegationWidens,
+            format!(
+                "no single parent clause subsumes child clause `{}`",
+                clause.id
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Ceilings a child may lower but never raise.
+fn widening_rules(c: &EffectiveGrant, p: &EffectiveGrant) -> [Rule<'static>; 6] {
+    let (cd, pd) = (&c.limits.domain, &p.limits.domain);
+    let widens = ReasonCode::EDelegationWidens;
+    [
+        (
+            c.delegation.max_live_children > p.delegation.max_live_children,
+            widens,
+            "child live-children ceiling exceeds parent",
+        ),
+        (
+            c.delegation.max_total_descendants > p.delegation.max_total_descendants,
+            widens,
+            "child descendant ceiling exceeds parent",
+        ),
+        (
+            c.lifetime.max_seconds > p.lifetime.max_seconds,
+            widens,
+            "child lifetime exceeds parent",
+        ),
+        (
+            matches!((c.lifetime.expires_at, p.lifetime.expires_at), (Some(ce), Some(pe)) if ce > pe),
+            widens,
+            "child expires later than parent",
+        ),
+        (
+            c.lifetime.expires_at.is_none() && p.lifetime.expires_at.is_some(),
+            widens,
+            "child removes parent expiry",
+        ),
+        (
+            cd.provider_attempts > pd.provider_attempts
+                || cd.external_mutations > pd.external_mutations
+                || cd.inference_output_tokens > pd.inference_output_tokens
+                || cd.outbound_payload_bytes > pd.outbound_payload_bytes,
+            widens,
             "child domain budget exceeds parent",
-        ));
-    }
-    for clause in &child.clauses {
-        if !parent
-            .clauses
-            .iter()
-            .any(|parent_clause| clause_subsumes(parent_clause, clause))
-        {
-            return Err(Denial::new(
-                ReasonCode::EDelegationWidens,
-                format!(
-                    "no single parent clause subsumes child clause `{}`",
-                    clause.id
-                ),
-            ));
-        }
-    }
-    Ok(())
+        ),
+    ]
 }
 
 pub fn clause_subsumes(parent: &GrantClause, child: &GrantClause) -> bool {
-    if matches!(child.effect, ClauseEffect::Permit) && matches!(parent.effect, ClauseEffect::Deny) {
-        return false;
-    }
-    if !child.actions.is_subset(&parent.actions) {
-        return false;
-    }
-    if !child.resources.is_subset(&parent.resources) {
-        return false;
-    }
-    if !child.recipients.is_subset(&parent.recipients) {
-        return false;
-    }
-    match (&child.credential, &parent.credential) {
-        (None, _) => {}
-        (Some(c), Some(p)) if c == p => {}
-        (Some(_), _) => return false,
-    }
-    if !constraints_subsume(&parent.constraints, &child.constraints) {
-        return false;
-    }
-    obligations_subsume(&parent.obligations, &child.obligations)
+    let effect_ok = !(child.effect == ClauseEffect::Permit && parent.effect == ClauseEffect::Deny);
+    let credential_ok = child.credential.is_none() || child.credential == parent.credential;
+    effect_ok
+        && credential_ok
+        && child.actions.is_subset(&parent.actions)
+        && child.resources.is_subset(&parent.resources)
+        && child.recipients.is_subset(&parent.recipients)
+        && constraints_subsume(&parent.constraints, &child.constraints)
+        && child
+            .obligations
+            .approval
+            .is_stronger_or_equal(parent.obligations.approval)
 }
 
-fn constraints_subsume(
-    parent: &crate::constraints::ConstraintSet,
-    child: &crate::constraints::ConstraintSet,
-) -> bool {
-    for (name, parent_c) in parent.iter() {
-        let Some(child_c) = child.get(name) else {
-            return false;
-        };
-        if !constraint_narrower_or_equal(parent_c, child_c) {
-            return false;
-        }
-    }
-    true
+fn constraints_subsume(parent: &ConstraintSet, child: &ConstraintSet) -> bool {
+    parent.iter().all(|(name, parent_c)| {
+        child
+            .get(name)
+            .is_some_and(|child_c| constraint_narrower_or_equal(parent_c, child_c))
+    })
 }
 
 fn constraint_narrower_or_equal(parent: &Constraint, child: &Constraint) -> bool {
@@ -142,8 +121,4 @@ fn constraint_narrower_or_equal(parent: &Constraint, child: &Constraint) -> bool
         }
         _ => false,
     }
-}
-
-fn obligations_subsume(parent: &ObligationSet, child: &ObligationSet) -> bool {
-    child.approval.is_stronger_or_equal(parent.approval)
 }

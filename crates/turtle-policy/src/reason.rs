@@ -33,69 +33,28 @@ pub enum ReasonCode {
 }
 
 impl ReasonCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ESchema => "E_SCHEMA",
-            Self::EUnknownAction => "E_UNKNOWN_ACTION",
-            Self::EIdentity => "E_IDENTITY",
-            Self::ENotActive => "E_NOT_ACTIVE",
-            Self::EAncestorRevoked => "E_ANCESTOR_REVOKED",
-            Self::EExpired => "E_EXPIRED",
-            Self::EPolicyDeny => "E_POLICY_DENY",
-            Self::EResourceOutsideGrant => "E_RESOURCE_OUTSIDE_GRANT",
-            Self::EDisclosure => "E_DISCLOSURE",
-            Self::EApprovalRequired => "E_APPROVAL_REQUIRED",
-            Self::EApprovalStale => "E_APPROVAL_STALE",
-            Self::EBudget => "E_BUDGET",
-            Self::EDelegationWidens => "E_DELEGATION_WIDENS",
-            Self::EDepth => "E_DEPTH",
-            Self::EUnsupportedEnforcement => "E_UNSUPPORTED_ENFORCEMENT",
-            Self::EDriverDrift => "E_DRIVER_DRIFT",
-            Self::EPrecondition => "E_PRECONDITION",
-            Self::EOperationConflict => "E_OPERATION_CONFLICT",
-            Self::EOutcomeUnknown => "E_OUTCOME_UNKNOWN",
-            Self::EAuditUnavailable => "E_AUDIT_UNAVAILABLE",
-        }
-    }
-
     pub fn retryable(self) -> bool {
         matches!(self, Self::EBudget | Self::EApprovalRequired)
     }
 }
 
+/// Writes the stable `E_*` spelling, the same one serde uses.
 impl fmt::Display for ReasonCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(code)) => f.write_str(&code),
+            _ => Err(fmt::Error),
+        }
     }
 }
 
 impl FromStr for ReasonCode {
     type Err = ParseReasonCodeError;
 
+    /// Parses the same spelling that serde writes and `as_str` returns.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "E_SCHEMA" => Ok(Self::ESchema),
-            "E_UNKNOWN_ACTION" => Ok(Self::EUnknownAction),
-            "E_IDENTITY" => Ok(Self::EIdentity),
-            "E_NOT_ACTIVE" => Ok(Self::ENotActive),
-            "E_ANCESTOR_REVOKED" => Ok(Self::EAncestorRevoked),
-            "E_EXPIRED" => Ok(Self::EExpired),
-            "E_POLICY_DENY" => Ok(Self::EPolicyDeny),
-            "E_RESOURCE_OUTSIDE_GRANT" => Ok(Self::EResourceOutsideGrant),
-            "E_DISCLOSURE" => Ok(Self::EDisclosure),
-            "E_APPROVAL_REQUIRED" => Ok(Self::EApprovalRequired),
-            "E_APPROVAL_STALE" => Ok(Self::EApprovalStale),
-            "E_BUDGET" => Ok(Self::EBudget),
-            "E_DELEGATION_WIDENS" => Ok(Self::EDelegationWidens),
-            "E_DEPTH" => Ok(Self::EDepth),
-            "E_UNSUPPORTED_ENFORCEMENT" => Ok(Self::EUnsupportedEnforcement),
-            "E_DRIVER_DRIFT" => Ok(Self::EDriverDrift),
-            "E_PRECONDITION" => Ok(Self::EPrecondition),
-            "E_OPERATION_CONFLICT" => Ok(Self::EOperationConflict),
-            "E_OUTCOME_UNKNOWN" => Ok(Self::EOutcomeUnknown),
-            "E_AUDIT_UNAVAILABLE" => Ok(Self::EAuditUnavailable),
-            other => Err(ParseReasonCodeError(other.to_string())),
-        }
+        serde_json::from_value(serde_json::Value::String(s.to_string()))
+            .map_err(|_| ParseReasonCodeError(s.to_string()))
     }
 }
 
@@ -119,7 +78,18 @@ pub struct Denial {
     pub retryable: bool,
 }
 
+/// A rule that denies with `code` when its flag is true.
+pub type Rule<'a> = (bool, ReasonCode, &'a str);
+
 impl Denial {
+    /// Denies with the first rule whose flag is true, in list order.
+    pub fn first_broken(rules: &[Rule<'_>]) -> Result<(), Denial> {
+        match rules.iter().find(|(broken, _, _)| *broken) {
+            Some(&(_, code, explanation)) => Err(Denial::new(code, explanation)),
+            None => Ok(()),
+        }
+    }
+
     pub fn new(code: ReasonCode, explanation: impl Into<String>) -> Self {
         Self {
             code,
@@ -129,6 +99,7 @@ impl Denial {
         }
     }
 
+    #[must_use]
     pub fn with_constraint(mut self, constraint_id: impl Into<String>) -> Self {
         self.constraint_id = Some(constraint_id.into());
         self

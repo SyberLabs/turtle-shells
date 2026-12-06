@@ -7,9 +7,8 @@ use turtle_policy::{compile, parse_manifest, Digest};
 
 const WORKER: &[u8] = include_bytes!("../fixtures/valid/read-only-repo-worker.yaml");
 
-#[test]
-fn cross_product_authority_is_rejected() {
-    let yaml = r#"
+/// Two clauses whose cross product (read repo-b, write repo-a) must not be granted.
+const CROSS_PRODUCT: &str = r#"
 apiVersion: turtle.syberlabs.space/v0alpha1
 kind: TurtlePolicy
 metadata:
@@ -78,6 +77,10 @@ spec:
     required: true
     payloadMode: digest-and-metadata
 "#;
+
+#[test]
+fn cross_product_authority_is_rejected() {
+    let yaml = CROSS_PRODUCT;
     let policy = parse_manifest(yaml.as_bytes()).unwrap();
     let grant = compile(&policy, TurtleIdentity::root("t1"));
     let ledger = BudgetLedger::new(grant.limits.domain.clone());

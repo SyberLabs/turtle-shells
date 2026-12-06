@@ -22,3 +22,15 @@ thiserror = "=2.0.20"
 clap = { version = "=4.6.7", features = ["derive"] }
 proptest = "=1.11.0"
 turtle-policy = { path = "crates/turtle-policy" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# Pedantic plus complexity limits; thresholds live in clippy.toml.
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+# TrustedContext and McpSpec mirror yes/no facts from the trusted context and manifest schema.
+struct_excessive_bools = "allow"

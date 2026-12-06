@@ -1,10 +1,12 @@
 //! Deterministic policy evaluation. Subject and grant come from trusted context.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::actions::is_registered_action;
 use crate::budget::{BudgetLedger, BudgetMetric};
-use crate::constraints::{Constraint, ObligationSet};
+use crate::constraints::Constraint;
 use crate::digest::Digest;
 use crate::grant::{ClauseEffect, EffectiveGrant, GrantClause};
 use crate::ids::{ActionId, OperationKey, RecipientId, ResourceId};
@@ -79,130 +81,140 @@ pub fn evaluate_layers(
     request: &EffectRequest,
     budget: Option<&BudgetLedger>,
 ) -> Decision {
-    if !ctx.turtle_active {
-        return Decision::deny(ReasonCode::ENotActive, "turtle is not active");
+    match decide(ctx, request, budget) {
+        Ok(evidence) => Decision::Allow(evidence),
+        Err(denial) => Decision::Deny(denial),
     }
-    if !ctx.ancestors_active {
-        return Decision::deny(
-            ReasonCode::EAncestorRevoked,
-            "an ancestor turtle is revoked",
-        );
-    }
-    if !is_registered_action(&request.action) {
-        return Decision::deny(ReasonCode::EUnknownAction, "action is not registered");
-    }
-    if ctx.layers.is_empty() {
-        return Decision::deny(ReasonCode::EIdentity, "missing trusted grant layers");
-    }
-    for layer in &ctx.layers {
-        if let Some(denial) = lifetime_denial(layer, request) {
-            return Decision::Deny(denial);
-        }
-    }
-    if !ctx.adapter_valid {
-        return Decision::deny(
-            ReasonCode::EUnsupportedEnforcement,
-            "adapter validity was unsatisfied",
-        );
-    }
-
-    let mut evidence: Option<DecisionEvidence> = None;
-    let mut matched_obligations = ObligationSet::default();
-    for (index, layer) in ctx.layers.iter().enumerate() {
-        match layer_decision(layer, request, index) {
-            Decision::Deny(denial) => return Decision::Deny(denial),
-            Decision::Allow(ev) => {
-                if let Some(clause) = layer.clauses.iter().find(|c| c.id.as_str() == ev.clause_id) {
-                    matched_obligations = clause.obligations.clone();
-                }
-                evidence = Some(ev);
-            }
-        }
-    }
-
-    if request.preconditions.approval_stale {
-        return Decision::deny(ReasonCode::EApprovalStale, "approval is stale");
-    }
-    if !matched_obligations.is_satisfied(ctx.approval_valid) {
-        return Decision::deny(ReasonCode::EApprovalRequired, "exact approval is required");
-    }
-
-    if let Some(denial) = reserve_budget(request, budget) {
-        return Decision::Deny(denial);
-    }
-
-    Decision::Allow(evidence.unwrap_or(DecisionEvidence {
-        clause_id: "unknown".to_string(),
-        layer: "owner".to_string(),
-        policy_digest: String::new(),
-    }))
 }
 
-fn lifetime_denial(grant: &EffectiveGrant, request: &EffectRequest) -> Option<Denial> {
+fn decide(
+    ctx: &TrustedContext,
+    request: &EffectRequest,
+    budget: Option<&BudgetLedger>,
+) -> Result<DecisionEvidence, Denial> {
+    Denial::first_broken(&[
+        (
+            !ctx.turtle_active,
+            ReasonCode::ENotActive,
+            "turtle is not active",
+        ),
+        (
+            !ctx.ancestors_active,
+            ReasonCode::EAncestorRevoked,
+            "an ancestor turtle is revoked",
+        ),
+        (
+            !is_registered_action(request.action.as_str()),
+            ReasonCode::EUnknownAction,
+            "action is not registered",
+        ),
+        (
+            ctx.layers.is_empty(),
+            ReasonCode::EIdentity,
+            "missing trusted grant layers",
+        ),
+    ])?;
+    for layer in &ctx.layers {
+        check_lifetime(layer, request)?;
+    }
+    Denial::first_broken(&[(
+        !ctx.adapter_valid,
+        ReasonCode::EUnsupportedEnforcement,
+        "adapter validity was unsatisfied",
+    )])?;
+    let (index, clause) = last_permit(ctx, request)?;
+    Denial::first_broken(&[
+        (
+            request.preconditions.approval_stale,
+            ReasonCode::EApprovalStale,
+            "approval is stale",
+        ),
+        (
+            !clause.obligations.is_satisfied(ctx.approval_valid),
+            ReasonCode::EApprovalRequired,
+            "exact approval is required",
+        ),
+    ])?;
+    reserve_budget(request, budget)?;
+    Ok(DecisionEvidence {
+        clause_id: clause.id.as_str().to_string(),
+        layer: layer_name(index),
+        policy_digest: String::new(),
+    })
+}
+
+/// Every layer must permit; the last layer's clause supplies obligations and evidence.
+fn last_permit<'a>(
+    ctx: &'a TrustedContext,
+    request: &EffectRequest,
+) -> Result<(usize, &'a GrantClause), Denial> {
+    let mut matched = None;
+    for (index, layer) in ctx.layers.iter().enumerate() {
+        matched = Some((index, permitting_clause(layer, request)?));
+    }
+    matched.ok_or_else(|| Denial::new(ReasonCode::EIdentity, "missing trusted grant layers"))
+}
+
+fn layer_name(index: usize) -> String {
+    if index == 0 {
+        "owner".to_string()
+    } else {
+        format!("layer-{index}")
+    }
+}
+
+fn check_lifetime(grant: &EffectiveGrant, request: &EffectRequest) -> Result<(), Denial> {
     if request.preconditions.elapsed_seconds > grant.lifetime.max_seconds {
-        return Some(Denial::new(
+        return Err(Denial::new(
             ReasonCode::EExpired,
             "elapsed runtime exceeds maxSeconds",
         ));
     }
-    if let Some(expires_at) = grant.lifetime.expires_at {
-        if expires_at == 0 {
-            return Some(Denial::new(ReasonCode::EExpired, "grant expiry is invalid"));
-        }
+    if grant.lifetime.expires_at == Some(0) {
+        return Err(Denial::new(ReasonCode::EExpired, "grant expiry is invalid"));
     }
-    None
+    Ok(())
 }
 
-fn layer_decision(layer: &EffectiveGrant, request: &EffectRequest, index: usize) -> Decision {
+/// The last matching permit clause in `layer`, or the first reason the layer denies.
+fn permitting_clause<'a>(
+    layer: &'a EffectiveGrant,
+    request: &EffectRequest,
+) -> Result<&'a GrantClause, Denial> {
     if !layer.disclosure.recipients.contains(&request.recipient) {
-        return Decision::deny(
+        return Err(Denial::new(
             ReasonCode::EDisclosure,
             "recipient is outside the disclosure envelope",
-        );
+        ));
     }
     if !disclosure_compatible(
         &layer.disclosure.readable_classes,
         request.recipient.as_str(),
     ) {
-        return Decision::deny(
+        return Err(Denial::new(
             ReasonCode::EDisclosure,
             "recipient is incompatible with readable data classes",
-        );
+        ));
     }
-
-    let mut permit: Option<&GrantClause> = None;
-    for clause in &layer.clauses {
-        if !clause_matches(clause, request) {
-            continue;
-        }
-        if let Some(denial) = constraint_denial(clause, request) {
-            return Decision::Deny(denial);
+    let mut permit = None;
+    for clause in layer.clauses.iter().filter(|c| clause_matches(c, request)) {
+        if let Some(denial) = constraint_denial(clause, &request.preconditions) {
+            return Err(denial);
         }
         match clause.effect {
             ClauseEffect::Deny => {
-                return Decision::Deny(
-                    Denial::new(ReasonCode::EPolicyDeny, "matching deny clause")
-                        .with_constraint(clause.id.as_str()),
-                );
+                return Err(Denial::new(ReasonCode::EPolicyDeny, "matching deny clause")
+                    .with_constraint(clause.id.as_str()));
             }
             ClauseEffect::Permit => permit = Some(clause),
         }
     }
-    match permit {
-        Some(clause) => Decision::Allow(DecisionEvidence {
-            clause_id: clause.id.as_str().to_string(),
-            layer: if index == 0 {
-                "owner".to_string()
-            } else {
-                format!("layer-{index}")
-            },
-            policy_digest: String::new(),
-        }),
-        None => Decision::deny(
+    permit.ok_or_else(|| {
+        Denial::new(
             ReasonCode::EResourceOutsideGrant,
             "no complete grant clause matches the request",
-        ),
-    }
+        )
+    })
 }
 
 fn clause_matches(clause: &GrantClause, request: &EffectRequest) -> bool {
@@ -211,118 +223,95 @@ fn clause_matches(clause: &GrantClause, request: &EffectRequest) -> bool {
         && clause.recipients.contains(&request.recipient)
 }
 
-fn constraint_denial(clause: &GrantClause, request: &EffectRequest) -> Option<Denial> {
-    for (name, constraint) in clause.constraints.iter() {
-        match constraint {
-            Constraint::NumericMax { value, .. } => {
-                let actual = match name.as_str() {
-                    "maxInputBytes" => request.preconditions.input_bytes,
-                    "maxOutputTokens" => request.preconditions.output_tokens,
-                    "maxResponseBytes" => request.preconditions.response_bytes,
-                    _ => {
-                        return Some(Denial::new(
-                            ReasonCode::EUnsupportedEnforcement,
-                            format!("unsupported numeric maximum `{name}`"),
-                        ));
-                    }
-                };
-                let Some(actual) = actual else {
-                    return Some(Denial::new(
-                        ReasonCode::EPrecondition,
-                        format!("missing precondition for `{name}`"),
-                    ));
-                };
-                if actual > *value {
-                    return Some(
-                        Denial::new(ReasonCode::EPrecondition, format!("`{name}` exceeded"))
-                            .with_constraint(clause.id.as_str()),
-                    );
-                }
-            }
-            Constraint::NumericMin { value, .. } => {
-                let Some(actual) = request.preconditions.input_bytes else {
-                    return Some(Denial::new(
-                        ReasonCode::EPrecondition,
-                        format!("missing precondition for `{name}`"),
-                    ));
-                };
-                if actual < *value {
-                    return Some(Denial::new(
-                        ReasonCode::EPrecondition,
-                        format!("`{name}` not met"),
-                    ));
-                }
-            }
-            Constraint::Exact { value, .. } => {
-                let Some(model) = request.preconditions.model.as_deref() else {
-                    return Some(Denial::new(
-                        ReasonCode::EPrecondition,
-                        "missing exact model",
-                    ));
-                };
-                if model != value {
-                    return Some(Denial::new(
-                        ReasonCode::EPrecondition,
-                        "exact field mismatch",
-                    ));
-                }
-            }
-            Constraint::PathSubtrees { paths } => {
-                let Some(path) = request.preconditions.path.as_ref() else {
-                    return Some(Denial::new(ReasonCode::EPrecondition, "missing path"));
-                };
-                if !paths.iter().any(|root| path.is_under(root)) {
-                    return Some(Denial::new(
-                        ReasonCode::EResourceOutsideGrant,
-                        "path is outside granted subtrees",
-                    ));
-                }
-            }
-            Constraint::Approval { .. } => {}
-        }
-    }
-    None
+fn constraint_denial(clause: &GrantClause, pre: &Preconditions) -> Option<Denial> {
+    clause
+        .constraints
+        .iter()
+        .find_map(|(name, constraint)| check_constraint(name, constraint, pre, clause.id.as_str()))
 }
 
-fn disclosure_compatible(readable: &std::collections::BTreeSet<String>, recipient: &str) -> bool {
-    if readable.is_empty() {
-        return true;
-    }
-    for class in readable {
-        match class.as_str() {
-            "internal-source" => {
-                if !matches!(
-                    recipient,
-                    "owner-local" | "approved-inference-provider" | "approved-code-provider"
-                ) {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    true
+fn precondition(explanation: String) -> Denial {
+    Denial::new(ReasonCode::EPrecondition, explanation)
 }
 
-fn reserve_budget(request: &EffectRequest, budget: Option<&BudgetLedger>) -> Option<Denial> {
+fn check_constraint(
+    name: &str,
+    constraint: &Constraint,
+    pre: &Preconditions,
+    clause_id: &str,
+) -> Option<Denial> {
+    match constraint {
+        Constraint::NumericMax { value, .. } => check_max(name, *value, pre, clause_id),
+        Constraint::NumericMin { value, .. } => match pre.input_bytes {
+            None => Some(precondition(format!("missing precondition for `{name}`"))),
+            Some(actual) if actual < *value => Some(precondition(format!("`{name}` not met"))),
+            Some(_) => None,
+        },
+        Constraint::Exact { value, .. } => match pre.model.as_deref() {
+            None => Some(precondition("missing exact model".to_string())),
+            Some(model) if model != value => Some(precondition("exact field mismatch".to_string())),
+            Some(_) => None,
+        },
+        Constraint::PathSubtrees { paths } => match &pre.path {
+            None => Some(precondition("missing path".to_string())),
+            Some(path) if !paths.iter().any(|root| path.is_under(root)) => Some(Denial::new(
+                ReasonCode::EResourceOutsideGrant,
+                "path is outside granted subtrees",
+            )),
+            Some(_) => None,
+        },
+        Constraint::Approval { .. } => None,
+    }
+}
+
+fn check_max(name: &str, max: u64, pre: &Preconditions, clause_id: &str) -> Option<Denial> {
+    let actual = match name {
+        "maxInputBytes" => pre.input_bytes,
+        "maxOutputTokens" => pre.output_tokens,
+        "maxResponseBytes" => pre.response_bytes,
+        _ => {
+            return Some(Denial::new(
+                ReasonCode::EUnsupportedEnforcement,
+                format!("unsupported numeric maximum `{name}`"),
+            ));
+        }
+    };
+    match actual {
+        None => Some(precondition(format!("missing precondition for `{name}`"))),
+        Some(actual) if actual > max => {
+            Some(precondition(format!("`{name}` exceeded")).with_constraint(clause_id))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Only `internal-source` is a known readable class, and only these recipients may see it.
+fn disclosure_compatible(readable: &BTreeSet<String>, recipient: &str) -> bool {
+    readable.iter().all(|class| {
+        class == "internal-source"
+            && matches!(
+                recipient,
+                "owner-local" | "approved-inference-provider" | "approved-code-provider"
+            )
+    })
+}
+
+fn reserve_budget(request: &EffectRequest, budget: Option<&BudgetLedger>) -> Result<(), Denial> {
     let costs = costs_for(request);
     if costs.iter().all(|(_, amount)| *amount == 0) {
-        return None;
+        return Ok(());
     }
-    let Some(ledger) = budget else {
-        return Some(Denial::new(
+    let ledger = budget.ok_or_else(|| {
+        Denial::new(
             ReasonCode::EBudget,
             "budget ledger missing for a costly operation",
-        ));
-    };
+        )
+    })?;
     for (metric, amount) in costs {
-        if let Err(denial) = ledger.try_reserve(metric, amount, &request.operation_key) {
-            return Some(denial);
-        }
+        ledger.try_reserve(metric, amount, &request.operation_key)?;
     }
-    None
+    Ok(())
 }
-
 fn costs_for(request: &EffectRequest) -> Vec<(BudgetMetric, u64)> {
     match request.action.as_str() {
         "github.repository.read" => vec![(BudgetMetric::ProviderAttempts, 1)],

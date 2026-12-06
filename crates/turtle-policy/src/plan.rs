@@ -6,7 +6,7 @@ use crate::digest::policy_digest;
 use crate::grant::TurtlePolicy;
 use crate::CLAIM_CEILING;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EnforcementStatus {
     Enforced,
@@ -33,69 +33,30 @@ pub struct EnforcementPlan {
     pub requirements: Vec<EnforcementRequirement>,
 }
 
+/// (constraint id, plane, mechanism). None of these is deployed in P0.
+const UNSUPPORTED: [(&str, &str, &str); 8] = [
+    ("grants", "policy", "semantic-check-only"),
+    ("attenuation", "policy", "semantic-check-only"),
+    ("budgets", "accounting", "in-memory-simulated-ledger"),
+    ("filesystem", "sandbox", "snapshot-and-writable-subtrees"),
+    ("network", "sandbox", "broker-only-dataplane"),
+    ("credentials", "broker", "driver-held-bindings"),
+    ("mcp", "broker", "typed-tool-gateway"),
+    ("occupancy", "cgroup", "memory-pid-cpu"),
+];
+
+const NO_MUTATION: (&str, &str, &str) = ("external-mutations", "policy", "no-mutation-grant");
+
 pub fn enforcement_plan(policy: &TurtlePolicy) -> EnforcementPlan {
-    let digest = policy_digest(policy)
-        .map(|d| d.hex())
-        .unwrap_or_else(|_| "unknown".to_string());
-    let mut requirements = vec![
-        req(
-            "grants",
-            "policy",
-            "semantic-check-only",
-            EnforcementStatus::Unsupported,
-        ),
-        req(
-            "attenuation",
-            "policy",
-            "semantic-check-only",
-            EnforcementStatus::Unsupported,
-        ),
-        req(
-            "budgets",
-            "accounting",
-            "in-memory-simulated-ledger",
-            EnforcementStatus::Unsupported,
-        ),
-        req(
-            "filesystem",
-            "sandbox",
-            "snapshot-and-writable-subtrees",
-            EnforcementStatus::Unsupported,
-        ),
-        req(
-            "network",
-            "sandbox",
-            "broker-only-dataplane",
-            EnforcementStatus::Unsupported,
-        ),
-        req(
-            "credentials",
-            "broker",
-            "driver-held-bindings",
-            EnforcementStatus::Unsupported,
-        ),
-        req(
-            "mcp",
-            "broker",
-            "typed-tool-gateway",
-            EnforcementStatus::Unsupported,
-        ),
-        req(
-            "occupancy",
-            "cgroup",
-            "memory-pid-cpu",
-            EnforcementStatus::Unsupported,
-        ),
-    ];
-    if policy.filesystem().writable_subtrees.is_empty()
-        && policy.limits().domain.external_mutations == 0
+    let digest = policy_digest(policy).map_or_else(|_| "unknown".to_string(), |d| d.hex());
+    let mut requirements: Vec<_> = UNSUPPORTED
+        .iter()
+        .map(|row| req(*row, EnforcementStatus::Unsupported))
+        .collect();
+    if policy.filesystem.writable_subtrees.is_empty()
+        && policy.limits.domain.external_mutations == 0
     {
-        requirements.push(req(
-            "external-mutations",
-            "policy",
-            "no-mutation-grant",
-            EnforcementStatus::NotRequested,
-        ));
+        requirements.push(req(NO_MUTATION, EnforcementStatus::NotRequested));
     }
     EnforcementPlan {
         policy_digest: digest,
@@ -105,9 +66,7 @@ pub fn enforcement_plan(policy: &TurtlePolicy) -> EnforcementPlan {
 }
 
 fn req(
-    constraint_id: &str,
-    plane: &str,
-    mechanism: &str,
+    (constraint_id, plane, mechanism): (&str, &str, &str),
     status: EnforcementStatus,
 ) -> EnforcementRequirement {
     EnforcementRequirement {

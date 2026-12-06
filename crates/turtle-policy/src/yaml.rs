@@ -1,7 +1,5 @@
 //! Strict YAML 1.2 frontend. Aliases, merge keys, tags, and ambiguous scalars fail closed.
 
-use std::collections::HashSet;
-
 use saphyr_parser::{Event, Parser, ScalarStyle};
 use serde_json::{Map, Number, Value};
 
@@ -28,11 +26,9 @@ pub fn yaml_to_json(bytes: &[u8]) -> Result<Value, PolicyError> {
     Ok(value)
 }
 
-type ParseEvent<'a> = Event<'a>;
-
 fn next_event<'a>(
     parser: &mut Parser<'a, impl saphyr_parser::Input>,
-) -> Result<ParseEvent<'a>, PolicyError> {
+) -> Result<Event<'a>, PolicyError> {
     match parser.next_event() {
         Some(Ok((event, _span))) => Ok(event),
         Some(Err(err)) => Err(PolicyError::schema(format!("YAML parse error: {err}"))),
@@ -42,8 +38,8 @@ fn next_event<'a>(
 
 fn expect<'a>(
     parser: &mut Parser<'a, impl saphyr_parser::Input>,
-    pred: impl FnOnce(&ParseEvent<'a>) -> bool,
-) -> Result<ParseEvent<'a>, PolicyError> {
+    pred: impl FnOnce(&Event<'a>) -> bool,
+) -> Result<Event<'a>, PolicyError> {
     let event = next_event(parser)?;
     if pred(&event) {
         Ok(event)
@@ -54,8 +50,8 @@ fn expect<'a>(
     }
 }
 
-fn parse_node<'a>(
-    parser: &mut Parser<'a, impl saphyr_parser::Input>,
+fn parse_node(
+    parser: &mut Parser<'_, impl saphyr_parser::Input>,
     depth: usize,
 ) -> Result<Value, PolicyError> {
     if depth > MAX_NESTING {
@@ -67,18 +63,19 @@ fn parse_node<'a>(
         Event::Nothing => parse_node(parser, depth),
         Event::Alias(_) => Err(PolicyError::schema("YAML aliases are not allowed")),
         Event::Scalar(value, style, anchor, tag) => {
-            reject_anchor(anchor)?;
-            reject_tag(tag.as_deref())?;
+            reject_decoration(anchor, tag.is_some())?;
             parse_scalar(value.as_ref(), style)
         }
         Event::SequenceStart(anchor, tag) => {
-            reject_anchor(anchor)?;
-            reject_tag(tag.as_deref())?;
-            parse_sequence(parser, depth)
+            reject_decoration(anchor, tag.is_some())?;
+            let mut items = Vec::new();
+            while !at_end(parser, |e| matches!(e, Event::SequenceEnd), "sequence")? {
+                items.push(parse_node(parser, depth + 1)?);
+            }
+            Ok(Value::Array(items))
         }
         Event::MappingStart(anchor, tag) => {
-            reject_anchor(anchor)?;
-            reject_tag(tag.as_deref())?;
+            reject_decoration(anchor, tag.is_some())?;
             parse_mapping(parser, depth)
         }
         other => Err(PolicyError::schema(format!(
@@ -87,57 +84,43 @@ fn parse_node<'a>(
     }
 }
 
-fn parse_sequence<'a>(
+/// True (and the end event consumed) when the next event closes the current collection.
+fn at_end<'a>(
     parser: &mut Parser<'a, impl saphyr_parser::Input>,
-    depth: usize,
-) -> Result<Value, PolicyError> {
-    let mut items = Vec::new();
-    loop {
-        match parser.peek() {
-            Some(Ok((Event::SequenceEnd, _))) => {
-                let _ = next_event(parser)?;
-                break;
-            }
-            Some(Ok(_)) => items.push(parse_node(parser, depth + 1)?),
-            Some(Err(err)) => return Err(PolicyError::schema(format!("YAML parse error: {err}"))),
-            None => return Err(PolicyError::schema("unterminated YAML sequence")),
-        }
+    is_end: impl Fn(&Event<'a>) -> bool,
+    collection: &str,
+) -> Result<bool, PolicyError> {
+    match parser.peek() {
+        Some(Ok((event, _))) if is_end(event) => next_event(parser).map(|_| true),
+        Some(Ok(_)) => Ok(false),
+        Some(Err(err)) => Err(PolicyError::schema(format!("YAML parse error: {err}"))),
+        None => Err(PolicyError::schema(format!(
+            "unterminated YAML {collection}"
+        ))),
     }
-    Ok(Value::Array(items))
 }
 
-fn parse_mapping<'a>(
-    parser: &mut Parser<'a, impl saphyr_parser::Input>,
+fn parse_mapping(
+    parser: &mut Parser<'_, impl saphyr_parser::Input>,
     depth: usize,
 ) -> Result<Value, PolicyError> {
     let mut map = Map::new();
-    let mut seen = HashSet::new();
-    loop {
-        match parser.peek() {
-            Some(Ok((Event::MappingEnd, _))) => {
-                let _ = next_event(parser)?;
-                break;
-            }
-            Some(Ok(_)) => {
-                let key = parse_mapping_key(parser, depth + 1)?;
-                if key == "<<" {
-                    return Err(PolicyError::schema("YAML merge keys are not allowed"));
-                }
-                if !seen.insert(key.clone()) {
-                    return Err(PolicyError::schema(format!("duplicate YAML key `{key}`")));
-                }
-                let value = parse_node(parser, depth + 1)?;
-                map.insert(key, value);
-            }
-            Some(Err(err)) => return Err(PolicyError::schema(format!("YAML parse error: {err}"))),
-            None => return Err(PolicyError::schema("unterminated YAML mapping")),
+    while !at_end(parser, |e| matches!(e, Event::MappingEnd), "mapping")? {
+        let key = parse_mapping_key(parser, depth + 1)?;
+        if key == "<<" {
+            return Err(PolicyError::schema("YAML merge keys are not allowed"));
         }
+        if map.contains_key(&key) {
+            return Err(PolicyError::schema(format!("duplicate YAML key `{key}`")));
+        }
+        let value = parse_node(parser, depth + 1)?;
+        map.insert(key, value);
     }
     Ok(Value::Object(map))
 }
 
-fn parse_mapping_key<'a>(
-    parser: &mut Parser<'a, impl saphyr_parser::Input>,
+fn parse_mapping_key(
+    parser: &mut Parser<'_, impl saphyr_parser::Input>,
     depth: usize,
 ) -> Result<String, PolicyError> {
     match parse_node(parser, depth)? {
@@ -186,27 +169,14 @@ fn parse_plain_scalar(value: &str) -> Result<Value, PolicyError> {
     Ok(Value::String(value.to_string()))
 }
 
+/// Canonical decimal integers only: no leading zeros, no `+`, no `-0`, within ±2^53-1.
 fn parse_strict_int(value: &str) -> Option<i64> {
-    let ok = value == "0" || {
-        let mut chars = value.chars();
-        match chars.next()? {
-            '-' => {
-                let rest: String = chars.collect();
-                let mut r = rest.chars();
-                matches!(r.next(), Some('1'..='9')) && r.all(|c| c.is_ascii_digit())
-            }
-            '1'..='9' => chars.all(|c| c.is_ascii_digit()),
-            _ => false,
-        }
-    };
-    if !ok {
-        return None;
-    }
-    let parsed: i64 = value.parse().ok()?;
-    if parsed.unsigned_abs() > MAX_SAFE_INTEGER as u64 {
-        return None;
-    }
-    Some(parsed)
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    let canonical = value == "0"
+        || (digits.starts_with(|c: char| matches!(c, '1'..='9'))
+            && digits.chars().all(|c| c.is_ascii_digit()));
+    let parsed: i64 = value.parse().ok().filter(|_| canonical)?;
+    (parsed.unsigned_abs() <= MAX_SAFE_INTEGER.unsigned_abs()).then_some(parsed)
 }
 
 fn looks_like_non_integer_number(value: &str) -> bool {
@@ -241,20 +211,14 @@ fn is_ambiguous_plain(value: &str) -> bool {
         || (value.len() > 1 && value.starts_with('0') && value.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn reject_anchor(anchor: usize) -> Result<(), PolicyError> {
+fn reject_decoration(anchor: usize, tagged: bool) -> Result<(), PolicyError> {
     if anchor != 0 {
-        Err(PolicyError::schema(
+        return Err(PolicyError::schema(
             "YAML anchors and aliases are not allowed",
-        ))
-    } else {
-        Ok(())
+        ));
     }
-}
-
-fn reject_tag(tag: Option<&saphyr_parser::Tag>) -> Result<(), PolicyError> {
-    if tag.is_some() {
-        Err(PolicyError::schema("YAML tags are not allowed"))
-    } else {
-        Ok(())
+    if tagged {
+        return Err(PolicyError::schema("YAML tags are not allowed"));
     }
+    Ok(())
 }
