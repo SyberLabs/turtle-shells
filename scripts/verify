@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# -- cargo fmt --all --check
+# -- cargo clippy --workspace --all-targets -- -D warnings
+# -- cargo test --workspace
+# -- when turtle-launcher is in the workspace: TURTLE_LIVE_SANDBOX=1 cargo test -p turtle-launcher --test live_t04 -- --nocapture
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+
+failed=0
+names=()
+results=()
+
+step() {
+  local name=$1
+  shift
+  names+=("$name")
+  printf '\n== %s ==\n' "$name"
+  if "$@"; then
+    results+=("pass")
+  else
+    results+=("fail")
+    failed=1
+  fi
+}
+
+step fmt cargo fmt --all --check
+step clippy cargo clippy --workspace --all-targets -- -D warnings
+step test cargo test --workspace
+
+if grep -Eq '^name = "turtle-launcher"' crates/*/Cargo.toml 2>/dev/null; then
+  step live-sandbox env TURTLE_LIVE_SANDBOX=1 cargo test -p turtle-launcher --test live_t04 -- --nocapture
+fi
+
+printf '\nsummary\n'
+for i in "${!names[@]}"; do
+  printf '%s: %s\n' "${names[$i]}" "${results[$i]}"
+done
+
+exit "$failed"
