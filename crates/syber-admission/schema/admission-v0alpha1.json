@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://syberlabs.space/schema/admission-v0alpha1.json",
+  "title": "admission.syberlabs.space/v0alpha1",
+  "description": "Messages of the SyberWork admission kernel (FM-655), one per line on stdio. Request values follow Python's JSON model: the kernel also reads the tokens NaN, Infinity and -Infinity that Python's json module writes, which strict JSON (and so this schema) cannot express. SyberWork documents (contract, policy, history events, proposal, action configs) are not constrained here; SyberWork's spec/*.schema.json owns them.",
+  "oneOf": [
+    { "$ref": "#/$defs/AdmissionRequest" },
+    { "$ref": "#/$defs/AdmissionDecision" },
+    { "$ref": "#/$defs/AdmissionError" }
+  ],
+  "$defs": {
+    "apiVersion": { "const": "admission.syberlabs.space/v0alpha1" },
+    "hashable": {
+      "description": "A value a Python set can hold.",
+      "type": ["null", "boolean", "number", "string"]
+    },
+    "AdmissionRequest": {
+      "type": "object",
+      "required": ["apiVersion", "kind", "contract", "policy", "history", "proposal", "now", "installed_actions"],
+      "additionalProperties": false,
+      "properties": {
+        "apiVersion": { "$ref": "#/$defs/apiVersion" },
+        "kind": { "const": "AdmissionRequest" },
+        "contract": { "description": "AdmissionContext.contract (spec/contract.schema.json)." },
+        "policy": { "description": "AdmissionContext.policy (spec/policy.schema.json)." },
+        "history": {
+          "description": "AdmissionContext.history (events per spec/event.schema.json). A non-array history is answered with code unsupported.",
+          "type": "array"
+        },
+        "proposal": { "description": "AdmissionContext.proposal (spec/proposal.schema.json)." },
+        "now": { "description": "AdmissionContext.now: float seconds, or integer microseconds as clock.as_seconds reads them." },
+        "installed_actions": {
+          "description": "AdmissionContext.installed_actions. Membership is tested as in a Python set.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/hashable" }
+        },
+        "action_configs": { "description": "AdmissionContext.action_configs; absent means null.", "default": null },
+        "budget_reserved": {
+          "description": "What the budget_reserved callable returned, per (budget_id, asset) pair the caller precomputed. Null means the callable was None. A pair the kernel needs and does not find is answered with code unsupported.",
+          "oneOf": [
+            { "type": "null" },
+            { "type": "array", "items": { "$ref": "#/$defs/Reservation" } }
+          ],
+          "default": null
+        }
+      }
+    },
+    "Reservation": {
+      "type": "object",
+      "required": ["budget_id", "asset", "amount"],
+      "additionalProperties": false,
+      "properties": {
+        "budget_id": { "description": "First argument of budget_reserved." },
+        "asset": { "description": "Second argument of budget_reserved." },
+        "amount": { "description": "Its return value, any JSON value; economic.denial requires an int." }
+      }
+    },
+    "AdmissionDecision": {
+      "type": "object",
+      "required": ["apiVersion", "kind", "status", "reason", "rule"],
+      "additionalProperties": false,
+      "properties": {
+        "apiVersion": { "$ref": "#/$defs/apiVersion" },
+        "kind": { "const": "AdmissionDecision" },
+        "status": { "enum": ["allowed", "needs_approval", "denied"] },
+        "reason": { "type": "string", "description": "A1 reason code, e.g. all_checks_passed or missing_fact:part." },
+        "rule": {
+          "enum": [
+            "case.not_cancelled", "proposal.shape", "contract.action_listed", "policy.action_listed",
+            "action.installed", "actor.role", "resolution.current", "effect.not_completed",
+            "effect.unresolved", "limits.amount", "effect.prior", "facts.required", "economic.reserve",
+            "bindings.inputs", "bindings.arguments", "candidate.promotable", "critic.no_high_finding",
+            "budget.search", "budget.promotion", "approval.required", "admission.passed"
+          ]
+        }
+      }
+    },
+    "AdmissionError": {
+      "type": "object",
+      "required": ["apiVersion", "kind", "code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "apiVersion": { "$ref": "#/$defs/apiVersion" },
+        "kind": { "const": "AdmissionError" },
+        "code": {
+          "description": "version_mismatch, unknown_field and malformed are wire errors. unsupported: an input the port does not reproduce. reference_raises: the Python reference raises on this context. internal_error: a kernel bug.",
+          "enum": ["version_mismatch", "unknown_field", "malformed", "unsupported", "reference_raises", "internal_error"]
+        },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

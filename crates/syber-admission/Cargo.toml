@@ -1,0 +1,27 @@
+[package]
+name = "syber-admission"
+description = "SyberWork admission kernel: a port of A1 admit, served as stdio NDJSON"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "syber-admission"
+path = "src/bin/syber-admission.rs"
+
+# sha2 is added beyond serde, serde_json, thiserror and proptest because approval.required
+# compares an event's args_hash with digest(ctx.args), a SHA-256 hex digest. sha2 is already
+# a pinned workspace dependency; hand-rolled SHA-256 would be riskier.
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }
