@@ -64,6 +64,8 @@ pub fn fold(snapshot: &StateSnapshot, event: &StateEvent) -> Result<StateSnapsho
             format!("apiVersion must be {API_VERSION}"),
         ));
     }
+    require_hash(&snapshot.head_hash, "head_hash")?;
+    require_hash(&event.prev_hash, "prev_hash")?;
     let expected_rev = snapshot
         .rev
         .checked_add(1)
@@ -109,6 +111,21 @@ pub fn fold_ndjson(input: &str) -> Result<StateSnapshot, StateError> {
         snapshot = fold(&snapshot, &event)?;
     }
     Ok(snapshot)
+}
+
+fn require_hash(value: &str, field: &str) -> Result<(), StateError> {
+    let ok = value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    if ok {
+        Ok(())
+    } else {
+        Err(StateError::new(
+            "hash",
+            format!("{field} must be 64 lowercase hex characters"),
+        ))
+    }
 }
 
 fn apply(state: &Map<String, Value>, event: &StateEvent) -> Result<Map<String, Value>, StateError> {
@@ -228,6 +245,21 @@ mod tests {
         let err = fold(&snapshot, &event).unwrap_err();
         assert_eq!(err.code, "rev");
         assert_eq!(err.api_version, API_VERSION);
+    }
+
+    #[test]
+    fn malformed_hash_is_rejected() {
+        let mut snapshot = genesis();
+        snapshot.head_hash.clear();
+        let event = set_event(1, "", "a", json!(1));
+        let err = fold(&snapshot, &event).unwrap_err();
+        assert_eq!(err.code, "hash");
+        assert_eq!(err.api_version, API_VERSION);
+
+        let snapshot = genesis();
+        let event = set_event(1, &"A".repeat(64), "a", json!(1));
+        let err = fold(&snapshot, &event).unwrap_err();
+        assert_eq!(err.code, "hash");
     }
 
     #[test]
