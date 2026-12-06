@@ -4,6 +4,7 @@ members = [
     "crates/turtle-policy",
     "crates/turtle-cli",
     "tests/reference/turtle-policy-ref",
+    "crates/syber-state",
 ]
 
 [workspace.package]

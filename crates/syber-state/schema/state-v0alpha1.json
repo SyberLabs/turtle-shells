@@ -1,0 +1,87 @@
+{
+  "$id": "https://syberlabs.space/schemas/state-v0alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Syber state protocol v0alpha1",
+  "type": "object",
+  "required": ["apiVersion"],
+  "properties": {
+    "apiVersion": { "const": "state.syberlabs.space/v0alpha1" }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/StateEvent" },
+    { "$ref": "#/$defs/StateSnapshot" },
+    { "$ref": "#/$defs/StateError" }
+  ],
+  "$defs": {
+    "StateEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apiVersion", "rev", "prev_hash", "kind", "payload"],
+      "properties": {
+        "apiVersion": { "const": "state.syberlabs.space/v0alpha1" },
+        "rev": { "type": "integer", "minimum": 0 },
+        "prev_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "kind": { "type": "string" },
+        "payload": { "type": "object" }
+      },
+      "examples": [
+        {
+          "apiVersion": "state.syberlabs.space/v0alpha1",
+          "rev": 1,
+          "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "kind": "set",
+          "payload": { "key": "a", "value": 1 }
+        },
+        {
+          "apiVersion": "state.syberlabs.space/v0alpha1",
+          "rev": 2,
+          "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "kind": "delete",
+          "payload": { "key": "a" }
+        }
+      ]
+    },
+    "StateSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apiVersion", "rev", "head_hash", "state"],
+      "properties": {
+        "apiVersion": { "const": "state.syberlabs.space/v0alpha1" },
+        "rev": { "type": "integer", "minimum": 0 },
+        "head_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "state": { "type": "object" }
+      },
+      "examples": [
+        {
+          "apiVersion": "state.syberlabs.space/v0alpha1",
+          "rev": 0,
+          "head_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "state": {}
+        },
+        {
+          "apiVersion": "state.syberlabs.space/v0alpha1",
+          "rev": 1,
+          "head_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "state": { "a": 1 }
+        }
+      ]
+    },
+    "StateError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apiVersion", "code", "message"],
+      "properties": {
+        "apiVersion": { "const": "state.syberlabs.space/v0alpha1" },
+        "code": { "type": "string" },
+        "message": { "type": "string" }
+      },
+      "examples": [
+        {
+          "apiVersion": "state.syberlabs.space/v0alpha1",
+          "code": "rev",
+          "message": "rev must be 1, got 2"
+        }
+      ]
+    }
+  }
+}
