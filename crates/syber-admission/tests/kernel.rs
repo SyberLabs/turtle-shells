@@ -85,7 +85,7 @@ fn push(req: &mut J, event: J) {
 }
 
 fn hex(c: char) -> String {
-    std::iter::repeat(c).take(40).collect()
+    std::iter::repeat_n(c, 40).collect()
 }
 
 fn observed(key: &str, source: &str, value: J, verified: bool, at: f64) -> J {
