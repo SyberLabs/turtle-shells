@@ -9,8 +9,5 @@ description = "Independent P0 reference evaluator. Does not call the production 
 [dependencies]
 turtle-policy = { workspace = true }
 
-[dev-dependencies]
-proptest.workspace = true
-
 [lints]
 workspace = true

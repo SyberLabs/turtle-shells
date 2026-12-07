@@ -109,3 +109,17 @@ Decision points = sum of (CCN - 1) over `lizard -l rust -x './target/*' --csv .`
 - Hotspots still over CC 10: `compile_grant` 18, `check_constraint` 14, `parse_constraint` 14,
   `parse_node` 14, `write_canonical` 12, `RelPath::parse` 11. Each is a flat list of fail-closed
   checks; clippy's cognitive complexity limit (10) passes for all of them.
+
+## Round 2 (2026-12-07)
+
+No feature cuts were listed for this repo, so only a deletion sweep was done.
+
+- Removed three dependency lines that did nothing: `proptest` from `turtle-policy-ref`'s dev-dependencies (no test
+  there uses it), and dev-dependency entries that repeated a regular dependency (`serde_json` in `turtle-policy`,
+  `turtle-policy` in `turtle-cli`). `Cargo.lock` drops one edge. Code LOC 3,770 -> 3,764 (1.13x vs. 4,235).
+- Checked and left alone: every `pub fn` in `turtle-policy` has a caller (`clippy -D warnings` already rejects dead
+  private code); the reference oracle is unchanged.
+- Not done (they are product or test-layout choices, not dead code): replacing `schema.rs` with serde errors,
+  moving inline YAML to fixtures, sharing test builders.
+- Verified: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace` (54 pass).
