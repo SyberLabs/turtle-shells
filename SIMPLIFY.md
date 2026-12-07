@@ -116,7 +116,7 @@ No feature cuts were listed for this repo, so only a deletion sweep was done.
 
 - Removed three dependency lines that did nothing: `proptest` from `turtle-policy-ref`'s dev-dependencies (no test
   there uses it), and dev-dependency entries that repeated a regular dependency (`serde_json` in `turtle-policy`,
-  `turtle-policy` in `turtle-cli`). `Cargo.lock` drops one edge. Code LOC 3,770 -> 3,764 (1.13x vs. 4,235).
+  `turtle-policy` in `turtle-cli`). `Cargo.lock` drops one edge. Code LOC 3,770 -> 3,763 (1.13x vs. 4,235).
 - Checked and left alone: every `pub fn` in `turtle-policy` has a caller (`clippy -D warnings` already rejects dead
   private code); the reference oracle is unchanged.
 - Not done (they are product or test-layout choices, not dead code): replacing `schema.rs` with serde errors,
