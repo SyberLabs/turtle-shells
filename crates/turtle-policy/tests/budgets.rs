@@ -1,9 +1,10 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use turtle_policy::budget::{BudgetLedger, BudgetMetric};
+use turtle_policy::budget::{BudgetLedger, BudgetMetric, Reservation};
 use turtle_policy::grant::DomainBudgets;
 use turtle_policy::ids::OperationKey;
+use turtle_policy::Denial;
 
 fn ceilings(provider_attempts: u64) -> DomainBudgets {
     DomainBudgets {
@@ -15,6 +16,15 @@ fn ceilings(provider_attempts: u64) -> DomainBudgets {
         pids: 8,
         cpu_millis_per_second: 100,
     }
+}
+
+/// One provider attempt under the operation key `op`.
+fn attempt(ledger: &BudgetLedger, op: &str) -> Result<Reservation, Denial> {
+    ledger.try_reserve(
+        BudgetMetric::ProviderAttempts,
+        1,
+        &OperationKey::new(op).unwrap(),
+    )
 }
 
 #[test]
@@ -56,40 +66,16 @@ fn retry_same_key_does_not_double_charge() {
 #[test]
 fn new_operation_key_does_not_reset_ceiling() {
     let ledger = BudgetLedger::new(ceilings(1));
-    ledger
-        .try_reserve(
-            BudgetMetric::ProviderAttempts,
-            1,
-            &OperationKey::new("op-a").unwrap(),
-        )
-        .unwrap();
-    let err = ledger
-        .try_reserve(
-            BudgetMetric::ProviderAttempts,
-            1,
-            &OperationKey::new("op-b").unwrap(),
-        )
-        .unwrap_err();
+    attempt(&ledger, "op-a").unwrap();
+    let err = attempt(&ledger, "op-b").unwrap_err();
     assert_eq!(err.code, turtle_policy::ReasonCode::EBudget);
 }
 
 #[test]
 fn terminated_sibling_does_not_replenish() {
     let ledger = BudgetLedger::new(ceilings(1));
-    let reservation = ledger
-        .try_reserve(
-            BudgetMetric::ProviderAttempts,
-            1,
-            &OperationKey::new("op-a").unwrap(),
-        )
-        .unwrap();
+    let reservation = attempt(&ledger, "op-a").unwrap();
     drop(reservation);
-    let err = ledger
-        .try_reserve(
-            BudgetMetric::ProviderAttempts,
-            1,
-            &OperationKey::new("op-b").unwrap(),
-        )
-        .unwrap_err();
+    let err = attempt(&ledger, "op-b").unwrap_err();
     assert_eq!(err.code, turtle_policy::ReasonCode::EBudget);
 }

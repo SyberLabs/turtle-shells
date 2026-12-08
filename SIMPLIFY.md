@@ -123,3 +123,25 @@ No feature cuts were listed for this repo, so only a deletion sweep was done.
   moving inline YAML to fixtures, sharing test builders.
 - Verified: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace` (54 pass).
+
+## Round 3 (2026-12-08)
+
+Collapse structure only; no feature removed, no check dropped.
+
+- `tests/budgets.rs`: four copies of a five-line `try_reserve(ProviderAttempts, 1, &OperationKey::new(..))`
+  became one `attempt(&ledger, "op-a")` helper (-14 lines). Same keys, same assertions. The retry test still
+  reuses one key object on purpose.
+- Duplicate scan (`jscpd --min-lines 5`): no Rust clone outside the reference oracle, which stays
+  independent (ADR 0005). The other hits are YAML fixtures (data, not counted).
+- Code LOC (same command): 3,763 -> 3,749 this round; 4,235 -> 3,749 vs. the original (**1.13x**).
+- Verified: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace` (54 pass).
+
+**This crate can't reach 2x (2,118 lines) without dropping checks or tests.** Product code is
+`turtle-policy/src` is 2,392 lines of fail-closed rules AGENTS.md requires. Candidates for the owner, with sizes:
+
+| Candidate | Lines | Note |
+| --- | ---: | --- |
+| `schema.rs` (top-level key check that serde `deny_unknown_fields` repeats) | 49 | Users see serde's error text instead. |
+| `turtle-cli` crate (`check`, `explain`, `diff` commands + its test) | 256 | AGENTS.md lists it. |
+| Reference oracle `tests/reference/turtle-policy-ref` | 276 | Drops the differential test (ADR 0005). |
